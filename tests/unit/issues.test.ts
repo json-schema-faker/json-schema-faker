@@ -409,3 +409,98 @@ describe("Issue #888 - generated keys that match other keywords", () => {
     await expect(generate(schema as any, { seed: 1 })).rejects.toThrow("propertyNames allows too few keys");
   });
 });
+
+describe("Issue #890 - minProperties backfill with non-letter patternProperties", () => {
+  test("generates digit-only keys for ^\\d+$ with additionalProperties: false", async () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 1,
+      patternProperties: { "^\\d+$": { type: "string" } },
+    };
+    await expectValidAcrossSeeds(schema);
+  });
+
+  test("generates multiple keys for non-letter patterns", async () => {
+    const digitSchema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 3,
+      patternProperties: { "^\\d+$": { type: "integer" } },
+    };
+    await expectValidAcrossSeeds(digitSchema);
+
+    const formattedSchema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 3,
+      patternProperties: { "^[A-Z]{2}-\\d{3}$": { type: "string" } },
+    };
+    await expectValidAcrossSeeds(formattedSchema);
+  });
+
+  test("generates multiple distinct keys for unanchored prefix and suffix patterns", async () => {
+    const prefixSchema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 3,
+      patternProperties: { "^s_": { type: "string" } },
+    };
+    await expectValidAcrossSeeds(prefixSchema);
+
+    const suffixSchema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 3,
+      patternProperties: { "rid$": { type: "string" } },
+    };
+    await expectValidAcrossSeeds(suffixSchema);
+  });
+
+  test("allows empty string key when pattern matches ^$", async () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 1,
+      patternProperties: { "^$": { type: "string" } },
+    };
+    for (const value of await expectValidAcrossSeeds(schema)) {
+      expect(Object.keys(value as object)).toEqual([""]);
+    }
+  });
+
+  test("skips keys matching a false patternProperties entry and merges overlapping patterns", async () => {
+    const withFalse = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 2,
+      patternProperties: {
+        "^0": false,
+        "^\\d+$": { type: "string" },
+      },
+    };
+    await expectValidAcrossSeeds(withFalse);
+
+    const overlapping = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 2,
+      patternProperties: {
+        "^\\d+$": { type: "integer", minimum: 10 },
+        "^\\d{2,}$": { maximum: 20 },
+      },
+    };
+    await expectValidAcrossSeeds(overlapping);
+  });
+
+  test("still throws when anchored patternProperties allows fewer keys than minProperties", async () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 2,
+      patternProperties: { "^only$": { type: "string" } },
+    };
+    await expect(generate(schema as any, { seed: 1 })).rejects.toThrow("additionalProperties is false");
+    expect(() => generateSync(schema as any, { seed: 1 })).toThrow("additionalProperties is false");
+  });
+});

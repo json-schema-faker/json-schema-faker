@@ -1,6 +1,7 @@
 import type { JsonSchema, JsonSchemaObject, GenerateContext } from "../types.js";
 import { type Gen, walkCall } from "../coroutine.js";
 import { mergeSchemas } from "../merge.js";
+import { generateFromRegex } from "../pattern/regex-gen.js";
 import {
   createOptionalPropertySelector,
   createPropertyContext,
@@ -557,22 +558,37 @@ export function* generateObjectGen(
     // Then try to generate properties matching patternProperties
     if (keySchema === undefined || keySchema === true) {
       if (schema.patternProperties && Object.keys(schema.patternProperties).length > 0) {
-        const patterns = Object.entries(schema.patternProperties);
-        let attempts = 0;
-        const maxAttempts = 1000;
-      
-        while (Object.keys(result).length < minProps && attempts < maxAttempts) {
-          attempts++;
-        
-          // Pick a random pattern
-          const [pattern, patSchema] = ctx.random.pick(patterns);
-        
-          // Generate a key that matches this pattern
-          const key = generateKeyMatchingPattern(pattern, ctx);
-        
-          if (key && !result[key]) {
+        const patterns: Array<[string, RegExp]> = [];
+        for (const [pattern, patSchema] of Object.entries(schema.patternProperties)) {
+          if (isImpossibleSchema(patSchema)) continue;
+          try {
+            patterns.push([pattern, new RegExp(pattern)]);
+          } catch {
+            // Invalid regex pattern, skip
+          }
+        }
+
+        if (patterns.length > 0) {
+          let attempts = 0;
+          const maxAttempts = 1000;
+          const isTaken = (key: string) =>
+            key in result || key in inferredProperties || forbiddenKeys.has(key);
+
+          while (Object.keys(result).length < minProps && attempts < maxAttempts) {
+            attempts++;
+
+            const [pattern, regex] = ctx.random.pick(patterns);
+            const key = generateKeyMatchingPattern(pattern, regex, ctx, isTaken);
+
+            if (key === null) continue;
+
+            const matchingPatterns = matchingPatternSchemas(key, schema);
+            const valueSchema =
+              matchingPatterns.length === 1 ? matchingPatterns[0] : mergeSchemas(matchingPatterns);
+            if (isImpossibleSchema(valueSchema)) continue;
+
             const propCtx = createPropertyContext(childCtx, key);
-            const value = yield walkCall(patSchema, propCtx);
+            const value = yield walkCall(valueSchema, propCtx);
             if (value !== undefined) {
               result[key] = value;
             }
@@ -659,71 +675,41 @@ function resolveTemplates(
   }
 }
 
-/**
- * Generate a random key that matches the given regex pattern.
- * Handles common patterns used in patternProperties.
- */
-function generateKeyMatchingPattern(pattern: string, ctx: GenerateContext): string | null {
-  // Handle common prefix patterns like "^hyb" or "^hybrid.*"
-  const prefixMatch = pattern.match(/^\^([a-zA-Z]+)(\.\*|\(\?\:.*\))?/);
-  if (prefixMatch) {
-    const prefix = prefixMatch[1];
-    const suffix = prefixMatch[2];
-    
-    if (suffix === '.*' || suffix?.includes('?:')) {
-      // Pattern like "^hybrid.*" - add random suffix
-      const suffixLen = ctx.random.int(0, 10);
-      const chars = 'abcdefghijklmnopqrstuvwxyz';
-      let randomSuffix = '';
-      for (let i = 0; i < suffixLen; i++) {
-        randomSuffix += ctx.random.pick(chars.split(''));
-      }
-      return prefix + randomSuffix;
-    }
-    
-    // Just the prefix
-    return prefix;
-  }
-  
-  // Handle suffix patterns like ".*other$" or "rid$"
-  const suffixMatch = pattern.match(/(.*\*)?([a-zA-Z]+)\$$/);
-  if (suffixMatch) {
-    const suffix = suffixMatch[2];
-    
-    // Generate a random prefix
-    const prefixLen = ctx.random.int(1, 10);
-    const chars = 'abcdefghijklmnopqrstuvwxyz';
-    let randomPrefix = '';
-    for (let i = 0; i < prefixLen; i++) {
-      randomPrefix += ctx.random.pick(chars.split(''));
-    }
-    return randomPrefix + suffix;
-  }
-  
-  // Handle simple patterns like "^hyb$" (exact match)
-  const exactMatch = pattern.match(/^\^([a-zA-Z]+)\$$/);
-  if (exactMatch) {
-    return exactMatch[1];
-  }
-  
-  // For complex patterns, generate a simple alphanumeric string
-  // and hope it matches (it might not)
-  const len = ctx.random.int(3, 10);
-  const chars = 'abcdefghijklmnopqrstuvwxyz';
-  let key = '';
+const KEY_PADDING_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+function randomKeyPadding(ctx: GenerateContext): string {
+  const len = ctx.random.int(1, 6);
+  let out = "";
   for (let i = 0; i < len; i++) {
-    key += ctx.random.pick(chars.split(''));
+    out += KEY_PADDING_CHARS[ctx.random.int(0, KEY_PADDING_CHARS.length - 1)];
   }
-  
-  // Verify it actually matches before returning
-  try {
-    if (new RegExp(pattern).test(key)) {
-      return key;
-    }
-  } catch {
-    // Invalid regex, return null
+  return out;
+}
+
+function generateKeyMatchingPattern(
+  pattern: string,
+  regex: RegExp,
+  ctx: GenerateContext,
+  isTaken: (key: string) => boolean
+): string | null {
+  const key = generateFromRegex(pattern, ctx.random);
+  if (!regex.test(key)) {
+    return null;
   }
-  
+  if (!isTaken(key)) {
+    return key;
+  }
+
+  const pad = randomKeyPadding(ctx);
+  const suffixed = key + pad;
+  if (regex.test(suffixed) && !isTaken(suffixed)) {
+    return suffixed;
+  }
+  const prefixed = pad + key;
+  if (regex.test(prefixed) && !isTaken(prefixed)) {
+    return prefixed;
+  }
+
   return null;
 }
 
