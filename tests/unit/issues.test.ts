@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { generate, generateSync } from "../../src/index.js";
+import { compilePattern } from "../../src/pattern/regex-gen.js";
 import { assertValid } from "../helpers/validate.js";
 
 /**
@@ -502,5 +503,54 @@ describe("Issue #890 - minProperties backfill with non-letter patternProperties"
     };
     await expect(generate(schema as any, { seed: 1 })).rejects.toThrow("additionalProperties is false");
     expect(() => generateSync(schema as any, { seed: 1 })).toThrow("additionalProperties is false");
+  });
+});
+
+describe("Issue #892 - Unicode property escapes in patterns", () => {
+  test("generates Unicode letters for a string pattern with \\p{L}", async () => {
+    await expectValidAcrossSeeds({ type: "string", pattern: "^\\p{L}+$" });
+  });
+
+  test("generates valid keys for patternProperties with \\p{L}", async () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 3,
+      patternProperties: { "^\\p{L}+$": { type: "string" } },
+    };
+    await expectValidAcrossSeeds(schema);
+  });
+
+  test("supports common Unicode property classes and their negations", async () => {
+    for (const pattern of ["^\\p{Lu}+$", "^\\p{Ll}+$", "^\\p{N}+$", "^\\P{L}+$"]) {
+      await expectValidAcrossSeeds({ type: "string", pattern }, {}, 10);
+    }
+  });
+
+  test("compiles patterns with the u flag and falls back for u-invalid patterns", () => {
+    expect(compilePattern("^\\p{L}+$").flags).toContain("u");
+    expect(compilePattern("^\\p{L}+$").test("abcÉ")).toBe(true);
+    expect(compilePattern("^\\p{L}+$").test("p{L}}}}")).toBe(false);
+
+    const fallback = compilePattern("^\\-a+$");
+    expect(fallback.flags).not.toContain("u");
+    expect(fallback.test("-aaa")).toBe(true);
+  });
+
+  test("still generates keys for patterns that are only valid without the u flag", () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 2,
+      patternProperties: { "^\\-a+$": { type: "string" } },
+    };
+    for (let seed = 1; seed <= 5; seed++) {
+      const value = generateSync(schema as any, { seed }) as Record<string, unknown>;
+      const keys = Object.keys(value);
+      expect(keys.length).toBeGreaterThanOrEqual(2);
+      for (const key of keys) {
+        expect(key).toMatch(/^\-a+$/);
+      }
+    }
   });
 });

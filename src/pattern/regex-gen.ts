@@ -15,6 +15,121 @@ const DIGIT_CHARS = "0123456789";
 const SPACE_CHARS = " \t\n";
 const PRINTABLE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#%&*()-_=+[]{}|;:',.<>/? ";
 
+// Diverse candidate characters used to satisfy `\p{...}` escapes. A candidate is
+// only ever emitted for a property escape when it actually matches that property,
+// so including unassigned code points in these blocks is harmless.
+const UNICODE_CANDIDATES: string[] = (() => {
+  const chars = new Set([...PRINTABLE]);
+  const ranges: Array<[number, number]> = [
+    [0x00a0, 0x00ff], // Latin-1 supplement (letters, symbols, spaces)
+    [0x0100, 0x017f], // Latin Extended-A
+    [0x0370, 0x03ff], // Greek
+    [0x0400, 0x04ff], // Cyrillic
+    [0x0590, 0x05ff], // Hebrew
+    [0x0600, 0x06ff], // Arabic
+    [0x0900, 0x097f], // Devanagari
+    [0x2000, 0x206f], // General punctuation and spaces
+    [0x20a0, 0x20bf], // Currency symbols
+    [0x2100, 0x214f], // Letterlike symbols
+    [0x2460, 0x24ff], // Enclosed alphanumerics
+    [0x3000, 0x303f], // CJK punctuation
+    [0x3040, 0x309f], // Hiragana
+    [0x30a0, 0x30ff], // Katakana
+    [0x4e00, 0x4e5f], // CJK ideographs (sample)
+    [0xac00, 0xac3f], // Hangul syllables (sample)
+    [0xff10, 0xff19], // Fullwidth digits
+    [0xff21, 0xff3a], // Fullwidth uppercase letters
+    [0xff41, 0xff5a], // Fullwidth lowercase letters
+  ];
+  for (const [start, end] of ranges) {
+    for (let cp = start; cp <= end; cp++) {
+      chars.add(String.fromCodePoint(cp));
+    }
+  }
+  for (const extra of ["\u200c", "\u200d", "\ufe0f", "\u{1f600}", "\u{1f602}", "\u{1f680}", "\u2728"]) {
+    chars.add(extra);
+  }
+  return [...chars];
+})();
+
+/**
+ * Compile a JSON Schema pattern the way validators do: JSON Schema patterns are
+ * ECMA-262 regular expressions evaluated with the `u` flag, so `\p{L}` means
+ * "any Unicode letter". Patterns that are only valid without `u` (for example
+ * identity escapes such as `\-`) fall back to no flags.
+ */
+export function compilePattern(pattern: string): RegExp {
+  try {
+    return new RegExp(pattern, "u");
+  } catch {
+    return new RegExp(pattern);
+  }
+}
+
+interface UnicodePropertyChars {
+  positive: string[];
+  complement: string[];
+}
+
+const unicodePropertyCache = new Map<string, UnicodePropertyChars>();
+
+function unicodePropertyChars(spec: string): UnicodePropertyChars {
+  const cached = unicodePropertyCache.get(spec);
+  if (cached) {
+    return cached;
+  }
+
+  let regex: RegExp;
+  try {
+    regex = new RegExp(`\\p{${spec}}`, "u");
+  } catch {
+    throw new Error(`Unsupported Unicode property escape "\\p{${spec}}"`);
+  }
+
+  const positive = UNICODE_CANDIDATES.filter((c) => regex.test(c));
+  if (positive.length === 0) {
+    // Rarer properties (e.g. Join_Control) may have no representative in the
+    // candidate pool; scan the BMP for a few matching characters.
+    for (let cp = 0x20; cp < 0x10000 && positive.length < 24; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) {
+        continue;
+      }
+      const c = String.fromCodePoint(cp);
+      if (regex.test(c)) {
+        positive.push(c);
+      }
+    }
+  }
+  if (positive.length === 0) {
+    throw new Error(`Unsupported Unicode property escape "\\p{${spec}}"`);
+  }
+
+  const result: UnicodePropertyChars = {
+    positive,
+    complement: UNICODE_CANDIDATES.filter((c) => !regex.test(c)),
+  };
+  unicodePropertyCache.set(spec, result);
+  return result;
+}
+
+function parseUnicodePropertyEscape(
+  pattern: string,
+  pos: number
+): { spec: string; pos: number } | null {
+  if (pattern[pos] === "{") {
+    const end = pattern.indexOf("}", pos);
+    if (end === -1) {
+      return null;
+    }
+    return { spec: pattern.slice(pos + 1, end), pos: end + 1 };
+  }
+  const ch = pattern[pos];
+  if (ch !== undefined && /[A-Za-z]/.test(ch)) {
+    return { spec: ch, pos: pos + 1 };
+  }
+  return null;
+}
+
 export function generateFromRegex(pattern: string, random: Random): string {
   const ast = parse(pattern, 0);
   return generate(ast.node, random);
@@ -178,6 +293,21 @@ function parseEscape(pattern: string, pos: number): { node: Node; pos: number } 
     case "b":
     case "B":
       return { node: { type: "anchor" }, pos };
+    case "p":
+    case "P": {
+      const parsed = parseUnicodePropertyEscape(pattern, pos);
+      if (!parsed) {
+        return { node: { type: "literal", value: ch }, pos };
+      }
+      return {
+        node: {
+          type: "charClass",
+          chars: unicodePropertyChars(parsed.spec).positive,
+          negated: ch === "P",
+        },
+        pos: parsed.pos,
+      };
+    }
     default:
       return { node: { type: "literal", value: ch }, pos };
   }
@@ -197,6 +327,15 @@ function parseCharClass(pattern: string, pos: number): { node: Node; pos: number
     if (pattern[pos] === "\\" && pos + 1 < pattern.length) {
       pos++;
       const ch = pattern[pos];
+      if (ch === "p" || ch === "P") {
+        const parsed = parseUnicodePropertyEscape(pattern, pos + 1);
+        if (parsed) {
+          const entry = unicodePropertyChars(parsed.spec);
+          chars.push(...(ch === "p" ? entry.positive : entry.complement));
+          pos = parsed.pos;
+          continue;
+        }
+      }
       switch (ch) {
         case "d":
           chars.push(...DIGIT_CHARS);
