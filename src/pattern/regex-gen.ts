@@ -17,8 +17,14 @@ const PRINTABLE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345678
 
 // Diverse candidate characters used to satisfy `\p{...}` escapes. A candidate is
 // only ever emitted for a property escape when it actually matches that property,
-// so including unassigned code points in these blocks is harmless.
-const UNICODE_CANDIDATES: string[] = (() => {
+// so including unassigned code points in these blocks is harmless. Built lazily
+// on first use so importing this module stays cheap for patterns without `\p`.
+let unicodeCandidatesCache: string[] | null = null;
+
+function unicodeCandidates(): string[] {
+  if (unicodeCandidatesCache) {
+    return unicodeCandidatesCache;
+  }
   const chars = new Set([...PRINTABLE]);
   const ranges: Array<[number, number]> = [
     [0x00a0, 0x00ff], // Latin-1 supplement (letters, symbols, spaces)
@@ -49,8 +55,9 @@ const UNICODE_CANDIDATES: string[] = (() => {
   for (const extra of ["\u200c", "\u200d", "\ufe0f", "\u{1f600}", "\u{1f602}", "\u{1f680}", "\u2728"]) {
     chars.add(extra);
   }
-  return [...chars];
-})();
+  unicodeCandidatesCache = [...chars];
+  return unicodeCandidatesCache;
+}
 
 /**
  * Compile a JSON Schema pattern the way validators do: JSON Schema patterns are
@@ -86,7 +93,7 @@ function unicodePropertyChars(spec: string): UnicodePropertyChars {
     throw new Error(`Unsupported Unicode property escape "\\p{${spec}}"`);
   }
 
-  const positive = UNICODE_CANDIDATES.filter((c) => regex.test(c));
+  const positive = unicodeCandidates().filter((c) => regex.test(c));
   if (positive.length === 0) {
     // Rarer properties (e.g. Join_Control) may have no representative in the
     // candidate pool; scan the BMP for a few matching characters.
@@ -106,7 +113,7 @@ function unicodePropertyChars(spec: string): UnicodePropertyChars {
 
   const result: UnicodePropertyChars = {
     positive,
-    complement: UNICODE_CANDIDATES.filter((c) => !regex.test(c)),
+    complement: unicodeCandidates().filter((c) => !regex.test(c)),
   };
   unicodePropertyCache.set(spec, result);
   return result;
@@ -116,22 +123,32 @@ function parseUnicodePropertyEscape(
   pattern: string,
   pos: number
 ): { spec: string; pos: number } | null {
-  if (pattern[pos] === "{") {
-    const end = pattern.indexOf("}", pos);
-    if (end === -1) {
-      return null;
-    }
-    return { spec: pattern.slice(pos + 1, end), pos: end + 1 };
+  // Under the `u` flag ECMA-262 only allows the `\p{...}` form: a bare `\pL`
+  // is a SyntaxError there and means the literal text `pL` without flags, so
+  // it must not enter the property path.
+  if (pattern[pos] !== "{") {
+    return null;
   }
-  const ch = pattern[pos];
-  if (ch !== undefined && /[A-Za-z]/.test(ch)) {
-    return { spec: ch, pos: pos + 1 };
+  const end = pattern.indexOf("}", pos);
+  if (end === -1) {
+    return null;
   }
-  return null;
+  return { spec: pattern.slice(pos + 1, end), pos: end + 1 };
 }
 
 export function generateFromRegex(pattern: string, random: Random): string {
-  const ast = parse(pattern, 0);
+  // Interpret `\p{...}` only when the whole pattern compiles with `u`, the
+  // same condition compilePattern() uses, so generation and matching always
+  // follow the same rules. Patterns that fall back to no flags (e.g. `\-`)
+  // treat `\p` as the literal letter `p`.
+  let unicode = false;
+  try {
+    new RegExp(pattern, "u");
+    unicode = true;
+  } catch {
+    unicode = false;
+  }
+  const ast = parse(pattern, 0, unicode);
   return generate(ast.node, random);
 }
 
@@ -172,7 +189,7 @@ interface ParseResult {
   pos: number;
 }
 
-function parse(pattern: string, pos: number): ParseResult {
+function parse(pattern: string, pos: number, unicode: boolean): ParseResult {
   const branches: Node[] = [];
   let current: Node[] = [];
 
@@ -211,7 +228,7 @@ function parse(pattern: string, pos: number): ParseResult {
           groupStart++;
         }
       }
-      const inner = parse(pattern, groupStart);
+      const inner = parse(pattern, groupStart, unicode);
       const groupNode: Node = { type: "group", node: inner.node };
       pos = inner.pos + 1; // skip ')'
       const qResult = tryQuantifier(pattern, pos, groupNode);
@@ -221,7 +238,7 @@ function parse(pattern: string, pos: number): ParseResult {
     }
 
     if (ch === "[") {
-      const ccResult = parseCharClass(pattern, pos);
+      const ccResult = parseCharClass(pattern, pos, unicode);
       const qResult = tryQuantifier(pattern, ccResult.pos, ccResult.node);
       current.push(qResult.node);
       pos = qResult.pos;
@@ -245,7 +262,7 @@ function parse(pattern: string, pos: number): ParseResult {
 
     if (ch === "\\") {
       pos++;
-      const escaped = parseEscape(pattern, pos);
+      const escaped = parseEscape(pattern, pos, unicode);
       pos = escaped.pos;
       const qResult = tryQuantifier(pattern, pos, escaped.node);
       current.push(qResult.node);
@@ -273,7 +290,7 @@ function seq(nodes: Node[]): Node {
   return { type: "sequence", nodes };
 }
 
-function parseEscape(pattern: string, pos: number): { node: Node; pos: number } {
+function parseEscape(pattern: string, pos: number, unicode: boolean): { node: Node; pos: number } {
   const ch = pattern[pos];
   pos++;
 
@@ -299,11 +316,21 @@ function parseEscape(pattern: string, pos: number): { node: Node; pos: number } 
       if (!parsed) {
         return { node: { type: "literal", value: ch }, pos };
       }
+      // Validate the spec even when the whole pattern is not valid under `u`
+      // (for example `^\p{NotAProperty}$`), so unknown properties throw
+      // instead of silently generating literal text.
+      const entry = unicodePropertyChars(parsed.spec);
+      if (!unicode) {
+        return { node: { type: "literal", value: ch }, pos };
+      }
       return {
         node: {
           type: "charClass",
-          chars: unicodePropertyChars(parsed.spec).positive,
-          negated: ch === "P",
+          // For `\P{...}` emit the complement directly: negating the positive
+          // set over PRINTABLE would wrongly produce matching characters
+          // whenever the property covers ASCII (e.g. `\P{ASCII}` -> "a").
+          chars: ch === "p" ? entry.positive : entry.complement,
+          negated: false,
         },
         pos: parsed.pos,
       };
@@ -313,7 +340,7 @@ function parseEscape(pattern: string, pos: number): { node: Node; pos: number } 
   }
 }
 
-function parseCharClass(pattern: string, pos: number): { node: Node; pos: number } {
+function parseCharClass(pattern: string, pos: number, unicode: boolean): { node: Node; pos: number } {
   pos++; // skip '['
   let negated = false;
   if (pattern[pos] === "^") {
@@ -331,9 +358,11 @@ function parseCharClass(pattern: string, pos: number): { node: Node; pos: number
         const parsed = parseUnicodePropertyEscape(pattern, pos + 1);
         if (parsed) {
           const entry = unicodePropertyChars(parsed.spec);
-          chars.push(...(ch === "p" ? entry.positive : entry.complement));
-          pos = parsed.pos;
-          continue;
+          if (unicode) {
+            chars.push(...(ch === "p" ? entry.positive : entry.complement));
+            pos = parsed.pos;
+            continue;
+          }
         }
       }
       switch (ch) {
