@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { generate, generateSync } from "../../src/index.js";
+import { compilePattern } from "../../src/pattern/regex-gen.js";
 import { assertValid } from "../helpers/validate.js";
 
 /**
@@ -502,5 +503,108 @@ describe("Issue #890 - minProperties backfill with non-letter patternProperties"
     };
     await expect(generate(schema as any, { seed: 1 })).rejects.toThrow("additionalProperties is false");
     expect(() => generateSync(schema as any, { seed: 1 })).toThrow("additionalProperties is false");
+  });
+});
+
+describe("Issue #892 - Unicode property escapes in patterns", () => {
+  test("generates Unicode letters for a string pattern with \\p{L}", async () => {
+    await expectValidAcrossSeeds({ type: "string", pattern: "^\\p{L}+$" });
+  });
+
+  test("generates valid keys for patternProperties with \\p{L}", async () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 3,
+      patternProperties: { "^\\p{L}+$": { type: "string" } },
+    };
+    await expectValidAcrossSeeds(schema);
+  });
+
+  test("supports common Unicode property classes and their negations", async () => {
+    for (const pattern of ["^\\p{Lu}+$", "^\\p{Ll}+$", "^\\p{N}+$", "^\\P{L}+$"]) {
+      await expectValidAcrossSeeds({ type: "string", pattern }, {}, 10);
+    }
+  });
+
+  test("compiles patterns with the u flag and falls back for u-invalid patterns", () => {
+    expect(compilePattern("^\\p{L}+$").flags).toContain("u");
+    expect(compilePattern("^\\p{L}+$").test("abcÉ")).toBe(true);
+    expect(compilePattern("^\\p{L}+$").test("p{L}}}}")).toBe(false);
+
+    const fallback = compilePattern("^\\-a+$");
+    expect(fallback.flags).not.toContain("u");
+    expect(fallback.test("-aaa")).toBe(true);
+  });
+
+  test("still generates keys for patterns that are only valid without the u flag", () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 2,
+      patternProperties: { "^\\-a+$": { type: "string" } },
+    };
+    for (let seed = 1; seed <= 5; seed++) {
+      const value = generateSync(schema as any, { seed }) as Record<string, unknown>;
+      const keys = Object.keys(value);
+      expect(keys.length).toBeGreaterThanOrEqual(2);
+      for (const key of keys) {
+        expect(key).toMatch(/^\-a+$/);
+      }
+    }
+  });
+
+  test("treats \\p without braces as literal text, not a property escape", () => {
+    // `\pL` is a SyntaxError with the `u` flag; compilePattern() falls back
+    // to no flags where it means the literal text `pL`, and generation must
+    // agree with that instead of treating `L` as a one-letter property.
+    for (const pattern of ["^\\pa$", "^\\pL+$", "^\\p$", "^a\\p$", "^\\p{$"]) {
+      for (let seed = 1; seed <= 5; seed++) {
+        const value = generateSync({ type: "string", pattern } as any, { seed }) as string;
+        expect(compilePattern(pattern).test(value)).toBe(true);
+      }
+    }
+    expect(generateSync({ type: "string", pattern: "^\\pa$" } as any, { seed: 1 })).toBe("pa");
+    expect(generateSync({ type: "string", pattern: "^\\p$" } as any, { seed: 1 })).toBe("p");
+  });
+
+  test("generates valid output for a standalone \\P{ASCII}", async () => {
+    // The complement of ASCII over the printable pool is empty of valid
+    // candidates, so the negated escape must emit its complement directly
+    // instead of falling back to an ASCII letter.
+    await expectValidAcrossSeeds({ type: "string", pattern: "^\\P{ASCII}+$" }, {}, 10);
+  });
+
+  test("keeps generation in sync with the fallback regex for u-invalid patterns", () => {
+    // `\-` is not valid with the `u` flag, so compilePattern() falls back
+    // and `\p{L}` means literal text there; generated output must match.
+    const pattern = "^\\-\\p{L}$";
+    const value = generateSync({ type: "string", pattern } as any, { seed: 1 }) as string;
+    expect(value).toBe("-p{L}");
+    expect(compilePattern(pattern).test(value)).toBe(true);
+  });
+
+  test("supports Unicode property escapes inside character classes", async () => {
+    for (const pattern of ["^[\\p{L}]+$", "^[^\\p{L}]+$", "^[\\P{L}\\d]+$"]) {
+      await expectValidAcrossSeeds({ type: "string", pattern }, {}, 10);
+    }
+  });
+
+  test("finds characters outside the candidate pool via the BMP scan", async () => {
+    // No control characters are in the candidate pool, and Join_Control is
+    // only represented by its two joiner characters.
+    await expectValidAcrossSeeds({ type: "string", pattern: "^\\p{Cc}$" }, {}, 10);
+    await expectValidAcrossSeeds({ type: "string", pattern: "^\\p{Join_Control}$" }, {}, 10);
+  });
+
+  test("throws for unsupported Unicode property escapes", () => {
+    expect(() =>
+      generateSync({ type: "string", pattern: "^\\p{NotAProperty}$" } as any, { seed: 1 })
+    ).toThrow('Unsupported Unicode property escape "\\p{NotAProperty}"');
+    // Emoji modifiers exist only above the BMP, so neither the candidate
+    // pool nor the BMP scan can supply a character for this property.
+    expect(() =>
+      generateSync({ type: "string", pattern: "^\\p{Emoji_Modifier}$" } as any, { seed: 1 })
+    ).toThrow('Unsupported Unicode property escape "\\p{Emoji_Modifier}"');
   });
 });
