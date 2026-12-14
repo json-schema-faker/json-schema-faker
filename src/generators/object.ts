@@ -1,7 +1,7 @@
 import type { JsonSchema, JsonSchemaObject, GenerateContext } from "../types.js";
 import { type Gen, walkCall } from "../coroutine.js";
 import { mergeSchemas } from "../merge.js";
-import { generateFromRegex } from "../pattern/regex-gen.js";
+import { generateFromRegex, compilePattern } from "../pattern/regex-gen.js";
 import {
   createOptionalPropertySelector,
   createPropertyContext,
@@ -36,7 +36,7 @@ function matchingPatternSchemas(key: string, schema: JsonSchemaObject): JsonSche
   const matchingPatterns: JsonSchema[] = [];
   for (const [pattern, patSchema] of Object.entries(schema.patternProperties ?? {})) {
     try {
-      if (new RegExp(pattern).test(key)) {
+      if (compilePattern(pattern).test(key)) {
         matchingPatterns.push(patSchema);
       }
     } catch {
@@ -148,7 +148,7 @@ function* generateMissingProperty(
     const matchingPatterns: JsonSchema[] = [];
     for (const [pattern, patSchema] of Object.entries(schema.patternProperties)) {
       try {
-        if (new RegExp(pattern).test(key)) {
+        if (compilePattern(pattern).test(key)) {
           matchingPatterns.push(patSchema);
         }
       } catch {
@@ -327,7 +327,7 @@ export function* generateObjectGen(
       // Collect all matching pattern schemas and merge them
       const matchingSchemas: JsonSchema[] = [];
       for (const [pattern, patSchema] of Object.entries(schema.patternProperties)) {
-        if (new RegExp(pattern).test(key)) {
+        if (compilePattern(pattern).test(key)) {
           matchingSchemas.push(patSchema);
         }
       }
@@ -562,7 +562,7 @@ export function* generateObjectGen(
         for (const [pattern, patSchema] of Object.entries(schema.patternProperties)) {
           if (isImpossibleSchema(patSchema)) continue;
           try {
-            patterns.push([pattern, new RegExp(pattern)]);
+            patterns.push([pattern, compilePattern(pattern)]);
           } catch {
             // Invalid regex pattern, skip
           }
