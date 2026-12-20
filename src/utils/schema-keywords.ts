@@ -44,6 +44,7 @@ export const SCHEMA_KEYWORDS = new Set([
   "uniqueItems",
   "minContains",
   "maxContains",
+  "additionalItems",
 
   // Object
   "properties",

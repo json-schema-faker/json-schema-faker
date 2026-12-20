@@ -1,12 +1,14 @@
 import type { JsonSchema, JsonSchemaObject, GenerateContext } from "../types.js";
 import { type Gen, walkCall } from "../coroutine.js";
-import { mergeSchemas } from "../merge.js";
+import { mergeSchemas, tupleToPrefixItems } from "../merge.js";
 import { resolveRefGen } from "../ref-resolver.js";
 
 export function* generateArrayGen(
   schema: JsonSchemaObject,
   ctx: GenerateContext
 ): Gen<unknown[]> {
+  schema = tupleToPrefixItems(schema);
+
   if (ctx.depth >= ctx.maxDepth) {
     const needed = schema.minItems ?? 0;
     return needed > 0 ? Array.from({ length: needed }, () => null) : [];
@@ -138,29 +140,7 @@ export function* generateArrayGen(
   }
 
   // Fill remaining with items schema (items: false means no additional items allowed)
-  // Only generate additional items if:
-  // 1. items is explicitly defined (not undefined), OR
-  // 2. prefixItems is NOT present (use items as fallback for non-tuple arrays)
-  // 3. additionalItems is defined (not false) when prefixItems is present
-  const hasPrefixItems = schema.prefixItems !== undefined;
-  const hasAdditionalItems = schema.additionalItems !== undefined;
-  
-  // Determine the schema to use for additional items
-  let additionalItemSchema: JsonSchema | undefined;
-  if (hasPrefixItems) {
-    // For tuple syntax, use additionalItems if defined, otherwise fall back to items
-    if (hasAdditionalItems) {
-      additionalItemSchema = schema.additionalItems as JsonSchema;
-    } else if (schema.items !== undefined) {
-      // When additionalItems is not specified, default to using items schema
-      additionalItemSchema = schema.items as JsonSchema;
-    }
-    // If neither additionalItems nor items is defined, additionalItemSchema stays undefined (allow any)
-  } else {
-    // For regular arrays, use items
-    additionalItemSchema = schema.items as JsonSchema | undefined;
-  }
-  
+  const additionalItemSchema = (schema.items ?? (schema.prefixItems && schema.additionalItems)) as JsonSchema | undefined;
   if (additionalItemSchema !== false && additionalItemSchema !== undefined) {
     const itemSchema: JsonSchema = additionalItemSchema ?? {};
     let attempts = 0;

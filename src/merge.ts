@@ -28,12 +28,14 @@ function mergePair(a: JsonSchema, b: JsonSchema): JsonSchemaObject {
     return a as JsonSchemaObject;
   }
   
-  const result: JsonSchemaObject = { ...a };
+  const result: JsonSchemaObject = { ...tupleToPrefixItems(a) };
   mergePairInto(result, b);
   return result;
 }
 
 function mergePairInto(target: JsonSchemaObject, source: JsonSchemaObject): void {
+  source = tupleToPrefixItems(source);
+
   // Type intersection
   if (source.type !== undefined) {
     if (target.type === undefined) {
@@ -164,6 +166,18 @@ function mergePairInto(target: JsonSchemaObject, source: JsonSchemaObject): void
   }
   if (source.anyOf) target.anyOf = source.anyOf;
   if (source.oneOf) target.oneOf = source.oneOf;
+}
+
+/**
+ * Rewrite a Draft 2019-09 tuple (an array in `items`, the rest in
+ * `additionalItems`) to `prefixItems` and `items`
+ */
+export function tupleToPrefixItems(schema: JsonSchemaObject): JsonSchemaObject {
+  if (!Array.isArray(schema.items)) return schema;
+  const { items, additionalItems, ...rest } = schema;
+  const result: JsonSchemaObject = { ...rest, prefixItems: items };
+  if (additionalItems !== undefined) result.items = additionalItems as JsonSchema;
+  return result;
 }
 
 function intersectTypes(
