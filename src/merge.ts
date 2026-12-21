@@ -1,7 +1,7 @@
-import type { JsonSchema, JsonSchemaObject } from "./types.js";
+import type { JsonSchema, JsonSchemaObject, NormalizedSchemaObject } from "./types.js";
 
 export function mergeSchemas(schemas: JsonSchema[]): JsonSchemaObject {
-  const result: JsonSchemaObject = {};
+  const result: NormalizedSchemaObject = {};
 
   for (const schema of schemas) {
     if (typeof schema === "boolean") {
@@ -17,24 +17,24 @@ export function mergeSchemas(schemas: JsonSchema[]): JsonSchemaObject {
 /**
  * Merge two JSON schemas together, returning a new merged schema
  */
-function mergePair(a: JsonSchema, b: JsonSchema): JsonSchemaObject {
+function mergePair(a: JsonSchema, b: JsonSchema): NormalizedSchemaObject {
   if (typeof a === "boolean" || typeof b === "boolean") {
     return {};
   }
   if (typeof a !== "object" || a === null) {
-    return typeof b === "object" && b !== null ? b as JsonSchemaObject : {};
+    return typeof b === "object" && b !== null ? tupleToPrefixItems(b) : {};
   }
   if (typeof b !== "object" || b === null) {
-    return a as JsonSchemaObject;
+    return tupleToPrefixItems(a);
   }
   
-  const result: JsonSchemaObject = { ...tupleToPrefixItems(a) };
+  const result: NormalizedSchemaObject = { ...tupleToPrefixItems(a) };
   mergePairInto(result, b);
   return result;
 }
 
-function mergePairInto(target: JsonSchemaObject, source: JsonSchemaObject): void {
-  source = tupleToPrefixItems(source);
+function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject): void {
+  const source = tupleToPrefixItems(input);
 
   // Type intersection
   if (source.type !== undefined) {
@@ -89,28 +89,19 @@ function mergePairInto(target: JsonSchemaObject, source: JsonSchemaObject): void
     target.maxItems = target.maxItems !== undefined ? Math.min(target.maxItems, source.maxItems) : source.maxItems;
   }
   if (source.uniqueItems) target.uniqueItems = true;
-  if (source.items !== undefined) target.items = source.items;
-  if (source.prefixItems !== undefined) {
-    // Merge prefixItems by merging each corresponding element
-    if (target.prefixItems === undefined) {
-      target.prefixItems = source.prefixItems;
-    } else {
+  if (source.items !== undefined || source.prefixItems !== undefined) {
+    // Each position must satisfy both schemas: a prefix item of one schema
+    // also meets the items of the other when that one has no prefix item there
+    const length = Math.max(target.prefixItems?.length ?? 0, source.prefixItems?.length ?? 0);
+    if (length > 0) {
       const merged: JsonSchema[] = [];
-      const maxLen = Math.max(target.prefixItems.length, source.prefixItems.length);
-      for (let i = 0; i < maxLen; i++) {
-        const targetItem = target.prefixItems[i];
-        const sourceItem = source.prefixItems[i];
-        if (targetItem !== undefined && sourceItem !== undefined) {
-          // Merge both items
-          merged.push(mergePair(targetItem, sourceItem));
-        } else if (targetItem !== undefined) {
-          merged.push(targetItem);
-        } else if (sourceItem !== undefined) {
-          merged.push(sourceItem);
-        }
+      for (let i = 0; i < length; i++) {
+        merged.push(mergeItems(itemAt(target, i), itemAt(source, i)) ?? true);
       }
       target.prefixItems = merged;
     }
+    const items = mergeItems(target.items, source.items);
+    if (items !== undefined) target.items = items;
   }
   if (source.contains !== undefined) {
     // Collect multiple contains constraints from allOf into containsAll
@@ -168,16 +159,40 @@ function mergePairInto(target: JsonSchemaObject, source: JsonSchemaObject): void
   if (source.oneOf) target.oneOf = source.oneOf;
 }
 
+function itemAt(schema: NormalizedSchemaObject, index: number): JsonSchema | undefined {
+  const prefix = schema.prefixItems;
+  return prefix !== undefined && index < prefix.length ? prefix[index] : schema.items;
+}
+
+function mergeItems(a: JsonSchema | undefined, b: JsonSchema | undefined): JsonSchema | undefined {
+  if (a === undefined || a === true) return b;
+  if (b === undefined || b === true) return a;
+  if (a === false || b === false) return false;
+  const merged = mergePair(a, b);
+  // mergePair drops keywords it does not know (not, if/then/else, extensions);
+  // before items were merged, the schema of the later one was kept whole
+  for (const [key, value] of Object.entries(b)) {
+    if (!(key in merged) && key !== "items" && key !== "additionalItems") merged[key] = value;
+  }
+  return merged;
+}
+
 /**
  * Rewrite a Draft 2019-09 tuple (an array in `items`, the rest in
  * `additionalItems`) to `prefixItems` and `items`
  */
-export function tupleToPrefixItems(schema: JsonSchemaObject): JsonSchemaObject {
-  if (!Array.isArray(schema.items)) return schema;
+export function tupleToPrefixItems(schema: JsonSchemaObject): NormalizedSchemaObject {
   const { items, additionalItems, ...rest } = schema;
-  const result: JsonSchemaObject = { ...rest, prefixItems: items };
-  if (additionalItems !== undefined) result.items = additionalItems as JsonSchema;
-  return result;
+  if (Array.isArray(items)) {
+    const result: NormalizedSchemaObject = { ...rest, prefixItems: items };
+    if (additionalItems !== undefined) result.items = additionalItems;
+    return result;
+  }
+  if (additionalItems === undefined) return schema as NormalizedSchemaObject;
+  // Without a tuple in items, additionalItems has no effect; the former
+  // array generator still used it after prefixItems when items was missing
+  if (items === undefined) return rest.prefixItems !== undefined ? { ...rest, items: additionalItems } : rest;
+  return { ...rest, items };
 }
 
 function intersectTypes(

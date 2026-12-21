@@ -122,8 +122,9 @@ export function resolveJsonPathsInValue(
   }
 
   // Handle arrays
-  if (Array.isArray(value) && objSchema.items) {
-    return value.map((item) => resolveJsonPathsInValue(item, objSchema.items!, ctx, root));
+  const items = objSchema.items;
+  if (Array.isArray(value) && items && !Array.isArray(items)) {
+    return value.map((item) => resolveJsonPathsInValue(item, items, ctx, root));
   }
 
   return value;

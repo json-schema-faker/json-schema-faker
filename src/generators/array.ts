@@ -1,13 +1,13 @@
-import type { JsonSchema, JsonSchemaObject, GenerateContext } from "../types.js";
+import type { JsonSchema, JsonSchemaObject, NormalizedSchemaObject, GenerateContext } from "../types.js";
 import { type Gen, walkCall } from "../coroutine.js";
 import { mergeSchemas, tupleToPrefixItems } from "../merge.js";
 import { resolveRefGen } from "../ref-resolver.js";
 
 export function* generateArrayGen(
-  schema: JsonSchemaObject,
+  input: JsonSchemaObject,
   ctx: GenerateContext
 ): Gen<unknown[]> {
-  schema = tupleToPrefixItems(schema);
+  const schema = tupleToPrefixItems(input);
 
   if (ctx.depth >= ctx.maxDepth) {
     const needed = schema.minItems ?? 0;
@@ -20,14 +20,15 @@ export function* generateArrayGen(
     return needed > 0 ? Array.from({ length: needed }, () => null) : [];
   }
 
-  // Check for contradictory schema: items:false but minItems > 0
-  if (schema.items === false && (schema.minItems ?? 0) > 0) {
-    const prefixItemCount = schema.prefixItems?.length ?? 0;
-    if ((schema.minItems ?? 0) > prefixItemCount) {
-      throw new Error(
-        `missing items for ${schema.minItems} in ${ctx.path}: items is false but minItems (${schema.minItems}) exceeds prefixItems count (${prefixItemCount})`
-      );
-    }
+  // A false prefix item, or items: false after the prefix, ends the valid length
+  const prefixItemCount = schema.prefixItems?.length ?? 0;
+  const falseAt = schema.prefixItems?.indexOf(false) ?? -1;
+  const lengthLimit = falseAt >= 0 ? falseAt : schema.items === false ? prefixItemCount : Infinity;
+  if ((schema.minItems ?? 0) > lengthLimit) {
+    const reason = falseAt >= 0 ? `prefix item ${falseAt} is false` : `items is false after ${prefixItemCount} prefix items`;
+    throw new Error(
+      `missing items for ${schema.minItems} in ${ctx.path}: minItems (${schema.minItems}) exceeds the ${lengthLimit} items allowed, ${reason}`
+    );
   }
 
   const childCtxPath = ctx.path === "/" ? "/items" : `${ctx.path}/items`;
@@ -63,6 +64,9 @@ export function* generateArrayGen(
       maxItems = minItems;
     }
   }
+
+  if (maxItems > lengthLimit) maxItems = lengthLimit;
+  if (minItems > maxItems) minItems = maxItems;
 
   // When alwaysFakeOptionals is true, use maxItems as the target
   if (ctx.alwaysFakeOptionals) {
@@ -140,12 +144,14 @@ export function* generateArrayGen(
   }
 
   // Fill remaining with items schema (items: false means no additional items allowed)
-  const additionalItemSchema = (schema.items ?? (schema.prefixItems && schema.additionalItems)) as JsonSchema | undefined;
-  if (additionalItemSchema !== false && additionalItemSchema !== undefined) {
+  // Without items, any value is valid; add only what minItems requires
+  const additionalItemSchema = schema.items;
+  if (additionalItemSchema !== false) {
     const itemSchema: JsonSchema = additionalItemSchema ?? {};
+    const fillTo = additionalItemSchema === undefined ? minItems : targetLen;
     let attempts = 0;
-    const maxAttempts = Math.max(targetLen * 20, 50);
-    while (result.length < targetLen) {
+    const maxAttempts = Math.max(fillTo * 20, 50);
+    while (result.length < fillTo) {
       const status = yield* addItemGen(itemSchema, createItemContext(childCtx, result.length));
       if (status === "added") {
         attempts = 0;
@@ -304,7 +310,7 @@ export function* generateArrayGen(
 
 function* fillUniqueItemsGen(
   arr: unknown[],
-  schema: JsonSchemaObject,
+  schema: NormalizedSchemaObject,
   ctx: GenerateContext,
   minItems: number,
   maxItems: number,

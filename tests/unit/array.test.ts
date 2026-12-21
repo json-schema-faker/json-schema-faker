@@ -1,7 +1,21 @@
 import { describe, test, expect } from "bun:test";
-import { generate } from "../../src/index.js";
+import Ajv2019 from "ajv/dist/2019.js";
+import { generate, generateSync } from "../../src/index.js";
 import { assertValid, assertValidMultipleSeeds } from "../helpers/validate.js";
 import type { JsonSchema } from "../../src/types.js";
+
+const ajv2019 = new Ajv2019({ strict: false });
+
+async function assertValid2019(schema: JsonSchema, seeds: number): Promise<void> {
+  const validate = ajv2019.compile(schema as object);
+  for (let seed = 1; seed <= seeds; seed++) {
+    for (const value of [await generate(schema, { seed }), generateSync(schema, { seed })]) {
+      if (!validate(value)) {
+        throw new Error(`seed ${seed}: ${JSON.stringify(value)} is invalid for ${JSON.stringify(schema)}`);
+      }
+    }
+  }
+}
 
 describe("array generator", () => {
   test("generates array", async () => {
@@ -40,7 +54,7 @@ describe("array generator", () => {
     const first = [{ type: "string" }, { type: "integer" }];
     const second = [{ maxLength: 3 }];
     const rest = { type: "boolean" };
-    const pairs = [
+    const pairs: [JsonSchema, JsonSchema][] = [
       [{ items: first, additionalItems: rest }, { prefixItems: first, items: rest }],
       [{ items: first, additionalItems: false, minItems: 2 }, { prefixItems: first, items: false, minItems: 2 }],
       [{ type: "array", items: first }, { type: "array", prefixItems: first }],
@@ -52,15 +66,36 @@ describe("array generator", () => {
         { allOf: [{ items: first, additionalItems: rest, minItems: 4 }, { items: second }] },
         { allOf: [{ prefixItems: first, items: rest, minItems: 4 }, { prefixItems: second }] },
       ],
-    ] as unknown as [JsonSchema, JsonSchema][];
+    ];
 
     for (const [tuple, expected] of pairs) {
+      await assertValid2019(tuple, 20);
       for (let seed = 1; seed <= 20; seed++) {
         const value = await generate(tuple, { seed });
         assertValid(expected, value);
         expect(value).toEqual(await generate(expected, { seed }));
       }
     }
+  });
+
+  test("Draft 2019-09 tuples meet items of another allOf member", async () => {
+    const tuple = { items: [{ type: "integer" }] };
+    const all = { items: { const: 42 } };
+    for (const allOf of [[tuple, all], [all, tuple]]) {
+      await assertValid2019({ type: "array", minItems: 1, maxItems: 1, allOf }, 20);
+      await assertValid2019({ type: "array", minItems: 3, maxItems: 3, allOf }, 20);
+    }
+  });
+
+  test("Draft 2019-09 tuples without additionalItems meet minItems", async () => {
+    await assertValid2019({ type: "array", items: [{ type: "string" }, { type: "integer" }], minItems: 3, maxItems: 3 }, 20);
+    await assertValidMultipleSeeds({ type: "array", prefixItems: [{ type: "string" }], minItems: 2 }, 20, generate);
+  });
+
+  test("a false tuple item ends the array", async () => {
+    await assertValid2019({ type: "array", items: [true, false], maxItems: 2 }, 20);
+    await assertValidMultipleSeeds({ type: "array", prefixItems: [{ type: "string" }, false] }, 20, generate);
+    await expect(generate({ type: "array", items: [true, false], minItems: 2 })).rejects.toThrow("missing items");
   });
 
   test("handles uniqueItems", async () => {
