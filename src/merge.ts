@@ -129,6 +129,22 @@ function mergePairInto(target: JsonSchemaObject, source: JsonSchemaObject): void
   if (source.required) {
     target.required = [...new Set([...(target.required ?? []), ...source.required])];
   }
+  if (source.dependentRequired || source.dependencies) {
+    const dependencies = new Map(Object.entries(target.dependentRequired ?? {}));
+    const mergeRequired = (trigger: string, required: string[]) => {
+      dependencies.set(trigger, [...new Set([...(dependencies.get(trigger) ?? []), ...required])]);
+    };
+    for (const [trigger, required] of Object.entries(source.dependentRequired ?? {})) {
+      mergeRequired(trigger, required);
+    }
+    // Draft-07 property dependencies share the same internal representation.
+    for (const [trigger, dependency] of Object.entries(source.dependencies ?? {})) {
+      if (Array.isArray(dependency)) mergeRequired(trigger, dependency);
+    }
+    if (dependencies.size > 0) {
+      target.dependentRequired = Object.fromEntries(dependencies);
+    }
+  }
   if (source.additionalProperties !== undefined) {
     target.additionalProperties = source.additionalProperties;
   }

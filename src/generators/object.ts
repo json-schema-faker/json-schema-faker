@@ -95,6 +95,19 @@ function getDependentRequiredEntries(schema: JsonSchemaObject): Array<[string, s
   return entries;
 }
 
+function expandRequiredDependencies(schema: JsonSchemaObject, required: Set<string>): void {
+  const entries = getDependentRequiredEntries(schema);
+  let previousSize: number;
+  do {
+    previousSize = required.size;
+    for (const [trigger, deps] of entries) {
+      if (required.has(trigger)) {
+        for (const dep of deps) required.add(dep);
+      }
+    }
+  } while (required.size > previousSize);
+}
+
 /**
  * Collect (trigger -> dependency schema) pairs from Draft-07 object-form
  * `dependencies` and Draft 2019-09+ `dependentSchemas`, sharing the same
@@ -194,13 +207,7 @@ export function* generateObjectGen(
   // to avoid producing invalid output that violates schema constraints
   if (ctx.depth >= ctx.maxDepth) {
     const requiredAtBoundary = new Set(inferredRequired);
-    for (const [trigger, deps] of getDependentRequiredEntries(schema)) {
-      if (requiredAtBoundary.has(trigger)) {
-        for (const dep of deps) {
-          requiredAtBoundary.add(dep);
-        }
-      }
-    }
+    expandRequiredDependencies(schema, requiredAtBoundary);
 
     if (requiredAtBoundary.size === 0) {
       return {};
@@ -263,13 +270,7 @@ export function* generateObjectGen(
 
   // dependentRequired / array-form dependencies: promote deps of an
   // already-required trigger to required too, so they generate alongside it
-  for (const [trigger, deps] of getDependentRequiredEntries(schema)) {
-    if (required.has(trigger)) {
-      for (const dep of deps) {
-        required.add(dep);
-      }
-    }
-  }
+  expandRequiredDependencies(schema, required);
 
   const fillProperties = ctx.fillProperties ?? true;
   const optionalKeys = Object.keys(inferredProperties).filter((key) => !required.has(key));
