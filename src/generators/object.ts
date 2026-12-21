@@ -108,6 +108,87 @@ function expandRequiredDependencies(schema: JsonSchemaObject, required: Set<stri
   } while (required.size > previousSize);
 }
 
+// Choose a dependency-closed property set. Prefer existing values, but allow
+// unselected candidates when necessary to satisfy both cardinality bounds.
+function selectDependencyKeys(
+  entries: Array<[string, string[]]>,
+  preferred: string[],
+  candidates: string[],
+  available: Set<string>,
+  required: string[],
+  min: number,
+  max: number,
+): Set<string> | undefined {
+  const byTrigger = new Map<string, string[]>();
+  for (const [trigger, deps] of entries) {
+    byTrigger.set(trigger, [...(byTrigger.get(trigger) ?? []), ...deps]);
+  }
+  const closures = new Map<string, Set<string> | undefined>();
+  function closure(key: string): Set<string> | undefined {
+    if (closures.has(key)) return closures.get(key);
+    const keys = new Set([key]);
+    for (const current of keys) {
+      if (!available.has(current) || keys.size > max) {
+        closures.set(key, undefined);
+        return undefined;
+      }
+      for (const dep of byTrigger.get(current) ?? []) keys.add(dep);
+    }
+    closures.set(key, keys);
+    return keys;
+  }
+
+  function add(selected: Set<string>, key: string): Set<string> | undefined {
+    if (selected.has(key)) return selected;
+    const needed = closure(key);
+    if (!needed) return undefined;
+    const next = new Set(selected);
+    for (const dep of needed) {
+      next.add(dep);
+      if (next.size > max) return undefined;
+    }
+    return next;
+  }
+
+  let mandatory = new Set<string>();
+  for (const key of required) {
+    const next = add(mandatory, key);
+    if (!next) return undefined;
+    mandatory = next;
+  }
+
+  let selected = mandatory;
+  for (const key of preferred) selected = add(selected, key) ?? selected;
+  for (const key of candidates) {
+    if (selected.size >= min) break;
+    selected = add(selected, key) ?? selected;
+  }
+  if (selected.size >= min) return selected;
+
+  // Greedy selection can get stuck (e.g. disjoint cycles of sizes 2 and 3
+  // with an exact size of 3). Try alternative closed subsets with a bounded
+  // search, avoiding unbounded work on an unsatisfiable schema.
+  const keys = [...new Set([...preferred, ...candidates])];
+  const pending = [{ selected: mandatory, index: 0 }];
+  const seen = new Set<string>();
+  for (let attempts = 0; pending.length > 0 && attempts < 8192; attempts++) {
+    const { selected, index } = pending.pop()!;
+    if (selected.size >= min) return selected;
+    if (index === keys.length) continue;
+    const state = JSON.stringify([index, [...selected].sort()]);
+    if (seen.has(state)) continue;
+    seen.add(state);
+    const next = add(selected, keys[index]);
+    if (next === selected) {
+      pending.push({ selected, index: index + 1 });
+    } else {
+      pending.push({ selected, index: index + 1 });
+      if (next) pending.push({ selected: next, index: index + 1 });
+    }
+  }
+  return undefined;
+}
+
 /**
  * Collect (trigger -> dependency schema) pairs from Draft-07 object-form
  * `dependencies` and Draft 2019-09+ `dependentSchemas`, sharing the same
@@ -265,6 +346,7 @@ export function* generateObjectGen(
   const definedKeys = new Set<string>();
   // Properties a matched schema dependency forbids, never backfilled
   const forbiddenKeys = new Set<string>();
+  const matchedRequirements: Array<[string, string[]]> = [];
 
   const required = new Set(inferredRequired);
 
@@ -464,6 +546,7 @@ export function* generateObjectGen(
           // Handle required properties from the matching branch (even without properties)
           const generatedByRequired = new Set<string>();
           if (matchingBranch?.required) {
+            matchedRequirements.push([propName, matchingBranch.required]);
             for (const reqProp of matchingBranch.required) {
               // Skip the dependency property itself
               if (reqProp === propName) continue;
@@ -515,20 +598,11 @@ export function* generateObjectGen(
   const minProps = schema.minProperties ?? 0;
   const maxProps = schema.maxProperties;
 
-  if (Object.keys(result).length < minProps) {
-    // Use defined optional properties that were not selected first
-    const unselected = ctx.random.shuffle(
-      Object.keys(inferredProperties).filter((key) => !(key in result) && !forbiddenKeys.has(key) && !isImpossibleSchema(inferredProperties[key]))
-    );
-    for (const key of unselected) {
-      if (Object.keys(result).length >= minProps) break;
-      const propCtx = createPropertyContext(childCtx, key);
-      const value = yield walkCall(mergeMatchingPatterns(key, inferredProperties[key], schema), propCtx);
-      if (value !== undefined) {
-        result[key] = value;
-      }
-    }
-
+  function* fillAdditionalProperties(
+    target: Record<string, unknown>,
+    count: number,
+    excluded: Set<string> = new Set(),
+  ): Gen<void> {
     const addlSchema = schema.additionalProperties;
     const genSchema: JsonSchema =
       addlSchema === undefined || addlSchema === true ? { type: "string" } : addlSchema;
@@ -539,18 +613,18 @@ export function* generateObjectGen(
     if (typeof keySchema === "object" && keySchema !== null) {
       let attempts = 0;
       const maxAttempts = 1000;
-      while (Object.keys(result).length < minProps && attempts < maxAttempts) {
+      while (Object.keys(target).length < count && attempts < maxAttempts) {
         attempts++;
         const key = String(yield walkCall({ allOf: [{ type: "string" }, keySchema] }, childCtx));
         // Defined properties were already backfilled above, or are impossible
-        if (key in result || key in inferredProperties || forbiddenKeys.has(key)) continue;
+        if (key in target || key in inferredProperties || forbiddenKeys.has(key) || excluded.has(key)) continue;
         const matchingPatterns = matchingPatternSchemas(key, schema);
         const valueSchema = matchingPatterns.length > 0 ? mergeSchemas(matchingPatterns) : genSchema;
         if (isImpossibleSchema(valueSchema)) continue;
         const propCtx = createPropertyContext(childCtx, key);
         const value = yield walkCall(valueSchema, propCtx);
         if (value !== undefined) {
-          result[key] = value;
+          target[key] = value;
         }
         definedKeys.add(key);
       }
@@ -573,9 +647,9 @@ export function* generateObjectGen(
           let attempts = 0;
           const maxAttempts = 1000;
           const isTaken = (key: string) =>
-            key in result || key in inferredProperties || forbiddenKeys.has(key);
+            key in target || key in inferredProperties || forbiddenKeys.has(key) || excluded.has(key);
 
-          while (Object.keys(result).length < minProps && attempts < maxAttempts) {
+          while (Object.keys(target).length < count && attempts < maxAttempts) {
             attempts++;
 
             const [pattern, regex] = ctx.random.pick(patterns);
@@ -591,7 +665,7 @@ export function* generateObjectGen(
             const propCtx = createPropertyContext(childCtx, key);
             const value = yield walkCall(valueSchema, propCtx);
             if (value !== undefined) {
-              result[key] = value;
+              target[key] = value;
             }
             definedKeys.add(key);
           }
@@ -599,30 +673,47 @@ export function* generateObjectGen(
       }
 
       // Fall back to additionalProperties if still need more
-      if (Object.keys(result).length < minProps && genSchema !== false) {
+      if (Object.keys(target).length < count && genSchema !== false) {
         let attempts = 0;
         const maxAttempts = 1000;
-        while (Object.keys(result).length < minProps && attempts < maxAttempts) {
+        while (Object.keys(target).length < count && attempts < maxAttempts) {
           attempts++;
           const key = `prop${ctx.random.int(0, 99999)}`;
-          if (!result[key]) {
+          if (!Object.hasOwn(target, key) && !excluded.has(key) && !forbiddenKeys.has(key)) {
             const propCtx = createPropertyContext(childCtx, key);
             const value = yield walkCall(genSchema, propCtx);
             if (value !== undefined) {
-              result[key] = value;
+              target[key] = value;
             }
             definedKeys.add(key);
           }
         }
       }
     }
+  }
+
+  if (Object.keys(result).length < minProps) {
+    // Use defined optional properties that were not selected first
+    const unselected = ctx.random.shuffle(
+      Object.keys(inferredProperties).filter((key) => !(key in result) && !forbiddenKeys.has(key) && !isImpossibleSchema(inferredProperties[key]))
+    );
+    for (const key of unselected) {
+      if (Object.keys(result).length >= minProps) break;
+      const propCtx = createPropertyContext(childCtx, key);
+      const value = yield walkCall(mergeMatchingPatterns(key, inferredProperties[key], schema), propCtx);
+      if (value !== undefined) {
+        result[key] = value;
+      }
+    }
+
+    yield* fillAdditionalProperties(result, minProps);
 
     yield* applyDependencies();
 
     // Check if we still can't meet minProperties
     if (Object.keys(result).length < minProps) {
       const definedPropsList = Object.keys(inferredProperties).join(", ");
-      const reason = keySchema !== undefined && keySchema !== true ? "propertyNames allows too few keys" : "additionalProperties is false";
+      const reason = schema.propertyNames !== undefined && schema.propertyNames !== true ? "propertyNames allows too few keys" : "additionalProperties is false";
       throw new Error(`properties '${definedPropsList}' were not found while ${reason} in ${ctx.path}`);
     }
   }
@@ -632,9 +723,69 @@ export function* generateObjectGen(
     const keys = Object.keys(result);
     const toRemove = keys.filter((k) => !required.has(k));
     ctx.random.shuffle(toRemove);
-    while (Object.keys(result).length > maxProps && toRemove.length > 0) {
-      const key = toRemove.pop()!;
-      delete result[key];
+    const entries = getDependentRequiredEntries(schema);
+    if (entries.length === 0 || keys.length - toRemove.length <= maxProps) {
+      while (Object.keys(result).length > maxProps && toRemove.length > 0) {
+        const key = toRemove.pop()!;
+        delete result[key];
+      }
+    } else {
+      // The old trim protected requirements of optional triggers even after
+      // removing the trigger. Retry from the original keys, not a partially
+      // trimmed object (which may have already lost feasible alternatives).
+      const dependencies = [...entries, ...matchedRequirements];
+      const schemaTriggers = new Set(getSchemaDependencyEntries(schema).map(([trigger]) => trigger));
+      const available = new Set(keys);
+      const eligible = (key: string) => {
+        if (forbiddenKeys.has(key) || (schemaTriggers.has(key) && !available.has(key))) return false;
+        const property = inferredProperties[key];
+        const patterns = matchingPatternSchemas(key, schema);
+        if (property !== undefined) {
+          return !isImpossibleSchema(property) && !patterns.some(isImpossibleSchema);
+        }
+        return patterns.length > 0
+          ? !patterns.some(isImpossibleSchema)
+          : schema.additionalProperties !== false && !isImpossibleSchema(schema.additionalProperties ?? true);
+      };
+      const candidates = Object.keys(inferredProperties).filter(eligible);
+      for (const key of candidates) available.add(key);
+      for (const [trigger, deps] of dependencies) {
+        for (const key of [trigger, ...deps]) {
+          if (eligible(key)) available.add(key);
+        }
+      }
+      let selected = selectDependencyKeys(dependencies, keys, candidates, available, inferredRequired, minProps, maxProps);
+      const fillers: Record<string, unknown> = {};
+      if (!selected && minProps > 0) {
+        // A satisfiable schema may need new independent pattern/additional
+        // keys instead of the original optional dependency group.
+        const excluded = new Set([...available, ...schemaTriggers, ...dependencies.flatMap(([trigger, deps]) => [trigger, ...deps])]);
+        yield* fillAdditionalProperties(fillers, minProps, excluded);
+        const fillerKeys = Object.keys(fillers);
+        for (const key of fillerKeys) available.add(key);
+        selected = selectDependencyKeys(dependencies, keys, [...candidates, ...fillerKeys], available, inferredRequired, minProps, maxProps);
+      }
+      if (!selected) {
+        throw new Error(`Cannot satisfy property dependencies with minProperties ${minProps} and maxProperties ${maxProps} at ${ctx.path}`);
+      }
+      for (const key of selected) {
+        if (Object.hasOwn(result, key)) continue;
+        if (Object.hasOwn(fillers, key)) {
+          result[key] = fillers[key];
+        } else if (inferredProperties[key] !== undefined) {
+          const propCtx = createPropertyContext(childCtx, key);
+          const value = yield walkCall(mergeMatchingPatterns(key, inferredProperties[key], schema), propCtx);
+          if (value !== undefined) result[key] = value;
+        } else {
+          yield* generateMissingProperty(schema, inferredProperties, result, definedKeys, childCtx, key);
+        }
+        if (!Object.hasOwn(result, key)) {
+          throw new Error(`Cannot generate required property '${key}' at ${ctx.path}`);
+        }
+      }
+      for (const key of keys) {
+        if (!selected.has(key)) delete result[key];
+      }
     }
   }
 
