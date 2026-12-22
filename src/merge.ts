@@ -96,11 +96,14 @@ function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject):
     if (length > 0) {
       const merged: JsonSchema[] = [];
       for (let i = 0; i < length; i++) {
-        merged.push(mergeItems(itemAt(target, i), itemAt(source, i)) ?? true);
+        // The prefix item goes last: of two pattern, format or multipleOf the last one is kept
+        const [a, b] = i < (source.prefixItems?.length ?? 0) ? [target, source] : [source, target];
+        merged.push(mergeItems(itemAt(a, i), itemAt(b, i)) ?? true);
       }
       target.prefixItems = merged;
     }
-    const items = mergeItems(target.items, source.items);
+    // Without a tuple the later items replaces the earlier one
+    const items = length > 0 ? mergeItems(target.items, source.items) : source.items;
     if (items !== undefined) target.items = items;
   }
   if (source.contains !== undefined) {
@@ -168,6 +171,13 @@ function mergeItems(a: JsonSchema | undefined, b: JsonSchema | undefined): JsonS
   if (a === undefined || a === true) return b;
   if (b === undefined || b === true) return a;
   if (a === false || b === false) return false;
+  // Keywords next to a $ref replace those of its target, so let allOf merge
+  // them after it is resolved. Without duplicates, which a recursive $ref
+  // would multiply at every level
+  if (a.$ref !== b.$ref) {
+    const members = [a, b].flatMap((s) => (s.allOf && Object.keys(s).length === 1 ? s.allOf : [s]));
+    return { allOf: [...new Map(members.map((s) => [JSON.stringify(s), s])).values()] };
+  }
   const merged = mergePair(a, b);
   // mergePair drops keywords it does not know (not, if/then/else, extensions);
   // before items were merged, the schema of the later one was kept whole
@@ -201,7 +211,9 @@ function intersectTypes(
 ): string | string[] {
   const aArr = Array.isArray(a) ? a : [a];
   const bArr = Array.isArray(b) ? b : [b];
-  const intersection = aArr.filter((t) => bArr.includes(t));
+  // Every integer is also a number
+  const isIn = (t: string, types: string[]) => types.includes(t) || (t === "integer" && types.includes("number"));
+  const intersection = [...new Set([...aArr.filter((t) => isIn(t, bArr)), ...bArr.filter((t) => isIn(t, aArr))])];
 
   if (intersection.length === 0) return aArr[0]; // fallback
   if (intersection.length === 1) return intersection[0];

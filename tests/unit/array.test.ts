@@ -87,6 +87,27 @@ describe("array generator", () => {
     }
   });
 
+  test("a narrower item schema of a later allOf member is kept", async () => {
+    const $defs = {
+      user: { type: "object", required: ["id", "name"], properties: { id: { type: "integer" }, name: { type: "string" } } },
+    };
+    const pairs: [JsonSchema, JsonSchema][] = [
+      [{ type: "number" }, { type: "integer" }],
+      [{ type: "object", required: ["id"], properties: { id: { type: "integer" } } }, { $ref: "#/$defs/user" }],
+    ];
+    for (const [wide, narrow] of pairs) {
+      const array = { type: "array" as const, $defs, minItems: 1, maxItems: 1 };
+      for (const allOf of [
+        [{ items: wide }, { items: narrow }],
+        [{ items: wide }, { prefixItems: [narrow] }],
+        [{ prefixItems: [narrow] }, { items: wide }],
+      ]) {
+        await assertValidMultipleSeeds({ ...array, allOf }, 20, generate);
+      }
+      await assertValid2019({ ...array, allOf: [{ items: wide }, { items: [narrow] }] }, 20);
+    }
+  });
+
   test("Draft 2019-09 tuples without additionalItems meet minItems", async () => {
     await assertValid2019({ type: "array", items: [{ type: "string" }, { type: "integer" }], minItems: 3, maxItems: 3 }, 20);
     await assertValidMultipleSeeds({ type: "array", prefixItems: [{ type: "string" }], minItems: 2 }, 20, generate);
