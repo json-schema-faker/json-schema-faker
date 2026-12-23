@@ -30,8 +30,11 @@ export interface JsonSchemaObject {
   template?: string;
 
   // Array
-  items?: JsonSchema;
+  /** An array is a Draft 2019-09 or draft-07 tuple */
+  items?: JsonSchema | JsonSchema[];
   prefixItems?: JsonSchema[];
+  /** Draft 2019-09 and draft-07: items after a tuple in `items` */
+  additionalItems?: JsonSchema;
   contains?: JsonSchema;
   /** Internal: multiple contains constraints collected from allOf merging */
   containsAll?: JsonSchema[];
@@ -64,6 +67,12 @@ export interface JsonSchemaObject {
 
   // Allow additional keywords
   [key: string]: unknown;
+}
+
+/** Internal: a schema after tupleToPrefixItems(), with any tuple in `prefixItems` */
+export interface NormalizedSchemaObject extends JsonSchemaObject {
+  items?: JsonSchema;
+  additionalItems?: undefined;
 }
 
 export interface RefResolver {
