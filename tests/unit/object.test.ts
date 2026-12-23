@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { generate } from "../../src/index.js";
 import { assertValid, assertValidMultipleSeeds } from "../helpers/validate.js";
+import type { JsonSchema } from "../../src/types.js";
 
 describe("object generator", () => {
   test("generates empty object for bare type", async () => {
@@ -23,6 +24,18 @@ describe("object generator", () => {
     expect(val).toHaveProperty("age");
     expect(typeof val.name).toBe("string");
     expect(typeof val.age).toBe("number");
+  });
+
+  test("does not generate properties named after schema keywords", async () => {
+    const text = { type: "string" };
+    const schemas = [
+      { type: "object", unevaluatedProperties: false },
+      { type: "object", definitions: { text }, additionalProperties: text },
+      { type: "object", dependencies: { a: ["b"] }, additionalProperties: text },
+    ] as JsonSchema[];
+    for (const schema of schemas) {
+      await assertValidMultipleSeeds(schema, 20, generate);
+    }
   });
 
   test("respects additionalProperties: false", async () => {
