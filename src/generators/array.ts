@@ -2,6 +2,7 @@ import type { JsonSchema, JsonSchemaObject, NormalizedSchemaObject, GenerateCont
 import { type Gen, walkCall } from "../coroutine.js";
 import { mergeSchemas, tupleToPrefixItems } from "../merge.js";
 import { resolveRefGen } from "../ref-resolver.js";
+import { valueMatchesSchema } from "../utils/schema-match.js";
 
 export function* generateArrayGen(
   input: JsonSchemaObject,
@@ -162,141 +163,163 @@ export function* generateArrayGen(
     }
   }
 
-  // Items generated for contains must also satisfy the schema of additional items
-  function* withItemSchema(containsSchema: JsonSchema): Gen<JsonSchema> {
-    if (typeof additionalItemSchema !== "object" || additionalItemSchema === null) return containsSchema;
-    if (typeof containsSchema !== "object" || containsSchema === null) return containsSchema;
-    const item = yield* resolveRefGen(additionalItemSchema, ctx);
+  function positionSchemaAt(pos: number): JsonSchema | undefined {
+    if (pos < prefixItemCount) return schema.prefixItems?.[pos];
+    return additionalItemSchema;
+  }
+
+  function canPlaceAt(pos: number): boolean {
+    return pos < lengthLimit && positionSchemaAt(pos) !== false;
+  }
+
+  // Merge the schema of a position (prefix item or additional items) with every
+  // contains constraint that has to be satisfied at that position.
+  function* mergeAtPosition(
+    positionSchema: JsonSchema | undefined,
+    containsSchemas: JsonSchema[]
+  ): Gen<JsonSchema> {
+    let merged: JsonSchema = positionSchema ?? true;
+    for (const containsSchema of containsSchemas) {
+      merged = yield* mergeSchemaPair(merged, containsSchema);
+      if (merged === false) return false;
+    }
+    return merged;
+  }
+
+  function* mergeSchemaPair(positionSchema: JsonSchema, containsSchema: JsonSchema): Gen<JsonSchema> {
+    if (positionSchema === false || containsSchema === false) return false;
+    if (positionSchema === true) return containsSchema;
+    if (containsSchema === true) return positionSchema;
+    if (typeof positionSchema !== "object" || positionSchema === null ||
+        typeof containsSchema !== "object" || containsSchema === null) {
+      return containsSchema;
+    }
+
+    const item = yield* resolveRefGen(positionSchema, ctx);
     const own = yield* resolveRefGen(containsSchema, ctx);
-    // Past refDepthMax a ref resolves to a {} stub, keep the original schemas
+    // Past refDepthMax a ref resolves to a {} stub, keep the original schema
     if (item.ctx.refDepthReached || own.ctx.refDepthReached) return containsSchema;
     const itemSchema = item.schema;
-    const ownSchema = own.schema as JsonSchemaObject;
+    const ownSchema = own.schema;
+    if (typeof itemSchema === "boolean" || typeof ownSchema === "boolean") {
+      if (!itemSchema || !ownSchema) return false;
+      return typeof itemSchema === "object" && typeof ownSchema === "object" ? yield* mergeSchemaPair(itemSchema, ownSchema) : ownSchema;
+    }
     const merged: Record<string, unknown> = mergeSchemas([itemSchema, ownSchema]);
-    // mergeSchemas drops keywords it does not know (not, if/then/else, extensions), keep the contains ones
+    // mergeSchemas drops keywords it does not know (not, if/then/else, extensions), keep them
     for (const [key, value] of Object.entries(ownSchema)) {
+      if (!(key in merged)) merged[key] = value;
+    }
+    for (const [key, value] of Object.entries(itemSchema)) {
       if (!(key in merged)) merged[key] = value;
     }
     return merged as JsonSchemaObject;
   }
 
+  function* tryPlaceAt(
+    pos: number,
+    insert: boolean,
+    containsSchemas: JsonSchema[],
+    claimedAt: Map<number, JsonSchema[]>,
+    allowShareClaimed: boolean
+  ): Gen<boolean> {
+    if (!canPlaceAt(pos)) return false;
+    if (!insert && claimedAt.has(pos) && !allowShareClaimed) return false;
+
+    const positionSchema = positionSchemaAt(pos);
+    const constraints = !insert && claimedAt.has(pos)
+      ? [...claimedAt.get(pos)!, ...containsSchemas]
+      : containsSchemas;
+    const mergedSchema = yield* mergeAtPosition(positionSchema, constraints);
+    if (mergedSchema === false) return false;
+
+    const oldKey = !insert && seen ? JSON.stringify(result[pos]) : undefined;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const item = yield walkCall(mergedSchema, createItemContext(childCtx, pos));
+      if (item === undefined) continue;
+      if (!valueMatchesSchema(item, positionSchema, ctx)) continue;
+      if (!constraints.every((constraint) => valueMatchesSchema(item, constraint, ctx))) continue;
+
+      const newKey = seen ? JSON.stringify(item) : undefined;
+      if (seen && newKey !== undefined && newKey !== oldKey && seen.has(newKey)) continue;
+
+      if (insert) {
+        result.splice(pos, 0, item);
+        if (seen && newKey !== undefined) seen.add(newKey);
+        const shifted = new Map<number, JsonSchema[]>();
+        for (const [p, list] of claimedAt) shifted.set(p >= pos ? p + 1 : p, list);
+        claimedAt.clear();
+        for (const [p, list] of shifted) claimedAt.set(p, list);
+        claimedAt.set(pos, containsSchemas);
+      } else {
+        result[pos] = item;
+        if (seen && newKey !== undefined) {
+          if (oldKey !== undefined && oldKey !== newKey) seen.delete(oldKey);
+          seen.add(newKey);
+        }
+        claimedAt.set(pos, constraints);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function* placeContains(
+    rawContains: JsonSchema,
+    requestedCount: number,
+    distinct: boolean,
+    claimedAt: Map<number, JsonSchema[]>
+  ): Gen<void> {
+    let existingMatches = 0;
+    for (let i = 0; i < result.length; i++) {
+      if (!valueMatchesSchema(result[i], rawContains, ctx)) continue;
+      existingMatches++;
+      if (distinct) {
+        if (!claimedAt.has(i)) claimedAt.set(i, [rawContains]);
+      } else if (!claimedAt.get(i)?.includes(rawContains)) {
+        claimedAt.set(i, [...(claimedAt.get(i) ?? []), rawContains]);
+      }
+    }
+    const needed = distinct ? Math.max(0, requestedCount - existingMatches) : existingMatches > 0 ? 0 : 1;
+
+    for (let placedCount = 0; placedCount < needed; placedCount++) {
+      let placed = false;
+      if (result.length >= prefixItemCount && result.length < maxItems && additionalItemSchema !== false) {
+        const pos = ctx.random.int(prefixItemCount, result.length);
+        placed = yield* tryPlaceAt(pos, true, [rawContains], claimedAt, !distinct);
+      }
+      if (!placed) {
+        const additionalPositions: number[] = [];
+        const prefixPositions: number[] = [];
+        for (let i = 0; i < result.length; i++) {
+          if (!canPlaceAt(i)) continue;
+          if (i >= prefixItemCount) additionalPositions.push(i);
+          else prefixPositions.push(i);
+        }
+        const positions = [...ctx.random.shuffle(additionalPositions), ...ctx.random.shuffle(prefixPositions)];
+        for (const pos of positions) {
+          placed = yield* tryPlaceAt(pos, false, [rawContains], claimedAt, !distinct);
+          if (placed) break;
+        }
+      }
+      if (!placed) break;
+    }
+  }
+
+  const containsClaimed = new Map<number, JsonSchema[]>();
+
   // Handle contains
   if (schema.contains) {
-    const containsSchema = yield* withItemSchema(schema.contains);
     const minContains = schema.minContains ?? 1;
     const maxContains = schema.maxContains ?? Math.max(minContains, 1);
     const containsCount = ctx.random.int(minContains, maxContains);
-
-    for (let i = 0; i < containsCount; i++) {
-      let item = yield walkCall(containsSchema, createItemContext(childCtx, result.length));
-      if (item === undefined) {
-        continue;
-      }
-
-      // Check uniqueness for contains items too
-      if (seen) {
-        const key = JSON.stringify(item);
-        if (seen.has(key)) {
-          // Try to generate unique item
-          let uniqueFound = false;
-          for (let attempts = 0; attempts < 50; attempts++) {
-            item = yield walkCall(containsSchema, createItemContext(childCtx, result.length));
-            if (item === undefined) {
-              continue;
-            }
-            const newKey = JSON.stringify(item);
-            if (!seen.has(newKey)) {
-              seen.add(newKey);
-              uniqueFound = true;
-              break;
-            }
-          }
-          if (!uniqueFound) continue; // Skip if can't generate unique item
-        } else {
-          seen.add(key);
-        }
-      }
-
-      if (result.length < maxItems) {
-        const pos = ctx.random.int(0, result.length);
-        result.splice(pos, 0, item);
-      } else if (result.length > 0) {
-        const pos = ctx.random.int(0, result.length - 1);
-        result[pos] = item;
-      }
-    }
-
-    // Trim to maxItems if contains pushed us over
-    while (result.length > maxItems) {
-      result.pop();
-    }
+    yield* placeContains(schema.contains, containsCount, true, containsClaimed);
   }
 
   // Handle containsAll: multiple contains constraints collected from allOf merging
   if (schema.containsAll) {
-    // Track positions already claimed by a containsAll item so they won't be overwritten
-    const claimedPositions = new Set<number>();
-
     for (const containsAllSchema of schema.containsAll) {
-      const containsSchema = yield* withItemSchema(containsAllSchema);
-      let item = yield walkCall(containsSchema, createItemContext(childCtx, result.length));
-      if (item === undefined) {
-        continue;
-      }
-
-      if (seen) {
-        const key = JSON.stringify(item);
-        if (seen.has(key)) {
-          let uniqueFound = false;
-          for (let attempts = 0; attempts < 50; attempts++) {
-            item = yield walkCall(containsSchema, createItemContext(childCtx, result.length));
-            if (item === undefined) {
-              continue;
-            }
-            const newKey = JSON.stringify(item);
-            if (!seen.has(newKey)) {
-              seen.add(newKey);
-              uniqueFound = true;
-              break;
-            }
-          }
-          if (!uniqueFound) continue;
-        } else {
-          seen.add(key);
-        }
-      }
-
-      if (result.length < maxItems) {
-        const pos = ctx.random.int(0, result.length);
-        result.splice(pos, 0, item);
-        // Shift claimed positions that are >= insertion point
-        const shifted = new Set<number>();
-        for (const p of claimedPositions) {
-          shifted.add(p >= pos ? p + 1 : p);
-        }
-        claimedPositions.clear();
-        for (const p of shifted) claimedPositions.add(p);
-        claimedPositions.add(pos);
-      } else if (result.length > 0) {
-        // Only overwrite positions not already claimed by a previous containsAll item
-        const available = Array.from({ length: result.length }, (_, i) => i)
-          .filter(i => !claimedPositions.has(i));
-        if (available.length > 0) {
-          const pos = available[ctx.random.int(0, available.length - 1)];
-          result[pos] = item;
-          claimedPositions.add(pos);
-        }
-        // If all positions are claimed, push beyond maxItems temporarily
-        else {
-          result.push(item);
-          claimedPositions.add(result.length - 1);
-        }
-      }
-    }
-
-    // Trim to maxItems if containsAll pushed us over (preserve claimed positions)
-    while (result.length > maxItems) {
-      result.pop();
+      yield* placeContains(containsAllSchema, 1, false, containsClaimed);
     }
   }
 
