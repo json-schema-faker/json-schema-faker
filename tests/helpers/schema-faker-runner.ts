@@ -2,6 +2,7 @@ import { generate } from "../../src/index.js";
 import type { JsonSchema, GenerateOptions } from "../../src/types.js";
 import { assertValid } from "./validate.js";
 import { createRemoteResolver } from "../../src/remote-resolver.js";
+import { readFile } from "fs/promises";
 import { join, dirname } from "path";
 
 interface ExtensionContext {
@@ -18,9 +19,24 @@ const extensionCache = new Map<string, ExtensionContext>();
 // Shared cache for remote schemas - reused across all generate() calls
 const sharedRemoteSchemaCache = new Map<string, JsonSchema>();
 
+// Local copies of the remote schemas used by the tests, so the suite never needs the network
+const REMOTE_FIXTURES_DIR = join(import.meta.dirname, "../fixtures/remote");
+const remoteFixtures = new Map<string, string>([
+  ["https://json-schema.org/draft/2020-12/output/schema", "output-schema.json"],
+  ["https://gist.githubusercontent.com/anonymous/eb11f16c9edccf040c028dc8bd2b1756/raw/cbac21f18550ff559b5bec4187aa813e59a8d825/User", "user.json"],
+]);
+
+async function fetchRemoteFixture(url: string): Promise<Response> {
+  const file = remoteFixtures.get(url);
+  if (file === undefined) {
+    throw new Error(`No local copy of ${url}: add it to tests/fixtures/remote and remoteFixtures`);
+  }
+  return new Response(await readFile(join(REMOTE_FIXTURES_DIR, file), "utf-8"));
+}
+
 function getSharedRemoteResolver() {
   return createRemoteResolver({
-    fetch: globalThis.fetch,
+    fetch: fetchRemoteFixture,
     cache: sharedRemoteSchemaCache,
   });
 }
@@ -186,7 +202,7 @@ export async function runSchemaFakerTest(
   }
 
   // Add remote resolver for external refs if not already set
-  if (!options.refResolver && typeof globalThis.fetch === "function") {
+  if (!options.refResolver) {
     options.refResolver = getSharedRemoteResolver();
   }
 
