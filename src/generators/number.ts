@@ -1,12 +1,14 @@
 import type { JsonSchemaObject, GenerateContext } from "../types.js";
 
+const DEFAULT_LIMIT = 1000;
+
 export function generateNumber(
   schema: JsonSchemaObject,
   ctx: GenerateContext,
   asInteger = false
 ): number {
-  let min = -1000;
-  let max = 1000;
+  let min = -DEFAULT_LIMIT;
+  let max = DEFAULT_LIMIT;
   let exclusiveMin = false;
   let exclusiveMax = false;
 
@@ -21,6 +23,12 @@ export function generateNumber(
     max = schema.exclusiveMaximum;
     exclusiveMax = true;
   }
+
+  const hasMin = schema.minimum !== undefined || exclusiveMin;
+  const hasMax = schema.maximum !== undefined || exclusiveMax;
+  const isEmpty = exclusiveMin || exclusiveMax ? min >= max : min > max;
+  if (isEmpty && !hasMax && schema.multipleOf === undefined) max = min + DEFAULT_LIMIT;
+  if (isEmpty && !hasMin) min = max - DEFAULT_LIMIT;
 
   if (schema.multipleOf !== undefined) {
     return generateMultipleOf(schema.multipleOf, min, max, exclusiveMin, exclusiveMax, ctx);
