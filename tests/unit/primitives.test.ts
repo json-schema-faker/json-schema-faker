@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { generate } from "../../src/index.js";
+import { generate, generateSync } from "../../src/index.js";
 import { assertValid, assertValidMultipleSeeds } from "../helpers/validate.js";
 
 describe("null generator", () => {
@@ -155,6 +155,47 @@ describe("integer generator", () => {
       100,
       generate
     );
+  });
+});
+
+describe("numbers with only one bound", () => {
+  const bounds = [
+    { minimum: 5000 },
+    { minimum: 1682899200000 },
+    { exclusiveMinimum: 1000 },
+    { maximum: -5000 },
+    { exclusiveMaximum: -1000 },
+    { maximum: -5000, multipleOf: 10 },
+  ];
+
+  for (const type of ["number", "integer"] as const) {
+    for (const bound of bounds) {
+      test(`${type} respects ${JSON.stringify(bound)}`, async () => {
+        const schema = { type, ...bound };
+        const values = new Set<unknown>();
+        for (let seed = 1; seed <= 50; seed++) {
+          const val = await generate(schema, { seed });
+          assertValid(schema, val);
+          assertValid(schema, generateSync(schema, { seed }));
+          values.add(val);
+        }
+        expect(values.size).toBeGreaterThan(1);
+      });
+    }
+  }
+
+  test("keeps valid values valid with a fractional multipleOf", async () => {
+    await assertValidMultipleSeeds({ type: "number", minimum: 5000, multipleOf: 0.01 }, 50, generate);
+    await assertValidMultipleSeeds({ type: "number", maximum: -1000, multipleOf: 0.01 }, 50, generate);
+    await assertValidMultipleSeeds({ type: "integer", minimum: 5000, multipleOf: 0.5 }, 50, generate);
+  });
+
+  test("keeps the default range when the bound is inside it", async () => {
+    for (let seed = 1; seed <= 50; seed++) {
+      const val = await generate({ type: "integer", minimum: 900 }, { seed }) as number;
+      expect(val).toBeGreaterThanOrEqual(900);
+      expect(val).toBeLessThanOrEqual(1000);
+    }
   });
 });
 
