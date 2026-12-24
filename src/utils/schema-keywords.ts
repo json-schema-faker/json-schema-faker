@@ -8,9 +8,12 @@ export const SCHEMA_KEYWORDS = new Set([
   "$id",
   "$ref",
   "$defs",
+  "definitions",
   "$anchor",
   "$dynamicRef",
   "$dynamicAnchor",
+  "$recursiveRef",
+  "$recursiveAnchor",
   "$vocabulary",
   "$comment",
 
@@ -38,6 +41,7 @@ export const SCHEMA_KEYWORDS = new Set([
   // Array
   "items",
   "prefixItems",
+  "unevaluatedItems",
   "contains",
   "minItems",
   "maxItems",
@@ -50,12 +54,14 @@ export const SCHEMA_KEYWORDS = new Set([
   "properties",
   "required",
   "additionalProperties",
+  "unevaluatedProperties",
   "patternProperties",
   "minProperties",
   "maxProperties",
   "propertyNames",
   "dependentRequired",
   "dependentSchemas",
+  "dependencies",
 
   // Composition
   "allOf",
