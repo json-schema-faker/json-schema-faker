@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { generate, generateSync } from "../../src/index.js";
+import { generate, generateSync, type JsonSchema } from "../../src/index.js";
 import { assertValid, assertValidMultipleSeeds } from "../helpers/validate.js";
 
 describe("null generator", () => {
@@ -197,6 +197,28 @@ describe("numbers with only one bound", () => {
       expect(val).toBeLessThanOrEqual(1000);
     }
   });
+});
+
+describe("numbers with an inclusive and an exclusive bound on the same side", () => {
+  const schemas: JsonSchema[] = [
+    { type: "integer", minimum: 6000, exclusiveMinimum: 5000 },
+    { type: "integer", minimum: 5000, exclusiveMinimum: 6000 },
+    { type: "integer", maximum: 10, exclusiveMaximum: 500 },
+    { type: "integer", maximum: 500, exclusiveMaximum: 10 },
+    { type: "integer", minimum: 5, exclusiveMinimum: 5, maximum: 7, exclusiveMaximum: 7 },
+    { type: "number", minimum: 50, exclusiveMinimum: 0, maximum: 100 },
+    { type: "integer", minimum: 50, exclusiveMinimum: 0, maximum: 100, multipleOf: 5 },
+    { type: "integer", allOf: [{ minimum: 50 }, { exclusiveMinimum: 0 }], maximum: 100 },
+  ];
+
+  for (const schema of schemas) {
+    test(`uses the stricter bound of ${JSON.stringify(schema)}`, async () => {
+      for (let seed = 1; seed <= 50; seed++) {
+        assertValid(schema, await generate(schema, { seed }));
+        assertValid(schema, generateSync(schema, { seed }));
+      }
+    });
+  }
 });
 
 describe("string generator", () => {

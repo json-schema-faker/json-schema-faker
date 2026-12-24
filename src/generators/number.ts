@@ -15,11 +15,11 @@ export function generateNumber(
   if (schema.minimum !== undefined) min = schema.minimum;
   if (schema.maximum !== undefined) max = schema.maximum;
 
-  if (schema.exclusiveMinimum !== undefined) {
+  if (schema.exclusiveMinimum !== undefined && schema.exclusiveMinimum >= (schema.minimum ?? -Infinity)) {
     min = schema.exclusiveMinimum;
     exclusiveMin = true;
   }
-  if (schema.exclusiveMaximum !== undefined) {
+  if (schema.exclusiveMaximum !== undefined && schema.exclusiveMaximum <= (schema.maximum ?? Infinity)) {
     max = schema.exclusiveMaximum;
     exclusiveMax = true;
   }
