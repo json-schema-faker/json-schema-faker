@@ -1,6 +1,5 @@
 import type { JsonSchemaObject, GenerateContext } from "../types.js";
 import { generateFromRegex } from "../pattern/regex-gen.js";
-import { pad2 } from "../utils/helpers.js";
 
 const DEFAULT_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -109,10 +108,5 @@ function generateDateTimeWithRange(ctx: GenerateContext): string {
   const minTime = minDt.getTime();
   const maxTime = maxDt.getTime();
   const randomTime = minTime + ctx.random.next() * (maxTime - minTime);
-  const date = new Date(randomTime);
-
-  const year = date.getFullYear();
-  const month = pad2(date.getMonth() + 1);
-  const day = pad2(date.getDate());
-  return `${year}-${month}-${day}T01:01:01.0Z`;
+  return new Date(randomTime).toISOString();
 }

@@ -106,6 +106,21 @@ describe("Comprehensive Schema - All Features", () => {
     expect(obj.created).toBeDefined();
   });
 
+  test("keeps generated date-times within a sub-day range with an offset", async () => {
+    const minDateTime = "2020-06-01T16:30:00.250+04:00";
+    const maxDateTime = "2020-06-01T16:30:00.750+04:00";
+
+    for (const seed of [1, 42, 123]) {
+      const result = await generate(
+        { type: "string", format: "date-time" },
+        { seed, minDateTime, maxDateTime }
+      );
+      const timestamp = Date.parse(result as string);
+      expect(timestamp).toBeGreaterThanOrEqual(Date.parse(minDateTime));
+      expect(timestamp).toBeLessThanOrEqual(Date.parse(maxDateTime));
+    }
+  });
+
   test("generates with minItems/maxItems override", async () => {
     const arraySchema = {
       type: "array",
