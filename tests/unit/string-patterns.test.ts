@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { generate } from "../../src/index.js";
-import { assertValidMultipleSeeds } from "../helpers/validate.js";
+import { assertValid, assertValidMultipleSeeds } from "../helpers/validate.js";
 
 describe("string pattern generator", () => {
   test("generates matching simple pattern", async () => {
@@ -75,5 +75,17 @@ describe("string format generator", () => {
 
   test("generates valid json-pointer", async () => {
     await assertValidMultipleSeeds({ type: "string", format: "json-pointer" }, 50, generate);
+  });
+
+  test("duration", async () => {
+    const date = /(\d+Y(\d+M(\d+D)?)?|\d+M(\d+D)?|\d+D)/.source;
+    const time = /T(\d+H(\d+M(\d+S)?)?|\d+M(\d+S)?|\d+S)/.source;
+    const rfc3339 = new RegExp(`^P(${date}(${time})?|${time})$`);
+    const schema = { type: "string", format: "duration" } as const;
+    for (let seed = 1; seed <= 500; seed++) {
+      const val = await generate(schema, { seed });
+      assertValid(schema, val);
+      expect(val).toMatch(rfc3339);
+    }
   });
 });
