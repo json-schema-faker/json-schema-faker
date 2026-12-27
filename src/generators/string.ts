@@ -43,16 +43,24 @@ export function generateString(
   if (schema.pattern) {
     const effectiveMinLength = ctx.minLength ?? schema.minLength;
     const effectiveMaxLength = ctx.maxLength ?? schema.maxLength;
+    const isWithinLength = (value: string) =>
+      value.length >= (effectiveMinLength ?? 0) && value.length <= (effectiveMaxLength ?? Infinity);
     const maxAttempts = 50;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const result = generateFromRegex(schema.pattern, ctx.random);
-      if (effectiveMinLength !== undefined && result.length < effectiveMinLength) {
-        continue;
+      if (isWithinLength(result)) {
+        return result;
       }
-      if (effectiveMaxLength !== undefined && result.length > effectiveMaxLength) {
-        continue;
+    }
+    // Then choose the repetitions of the pattern to fit the length constraints
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const result = generateFromRegex(schema.pattern, ctx.random, {
+        min: effectiveMinLength ?? 0,
+        max: effectiveMaxLength ?? Infinity,
+      });
+      if (isWithinLength(result)) {
+        return result;
       }
-      return result;
     }
     // Fallback: after max attempts, try to generate valid output
     // If pattern only matches empty string (^, $, ^$), return empty string as last resort

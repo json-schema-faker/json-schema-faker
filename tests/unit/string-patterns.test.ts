@@ -34,6 +34,19 @@ describe("string pattern generator", () => {
       generate
     );
   });
+
+  test.each([
+    ["^[a-z]+$", 12, 20],
+    ["^\\d*$", 30, undefined],
+    ["^[a-z]{3,40}$", 25, 30],
+    ["^[A-Z]{2}\\d+$", 16, 16],
+    ["^(foo|quux)+$", 21, 24],
+    ["^([a-z]+-)*[a-z]+$", 40, 50],
+    ["^\\w+@\\w+\\.(com|museum)$", 25, 30],
+    ["^(a{40}|b+)$", 20, 30],
+  ])("keeps %s with minLength %p and maxLength %p", async (pattern, minLength, maxLength) => {
+    await assertValidMultipleSeeds({ type: "string", pattern, minLength, maxLength }, 100, generate);
+  });
 });
 
 describe("string format generator", () => {

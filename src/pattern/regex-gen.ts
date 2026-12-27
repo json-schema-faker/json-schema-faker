@@ -6,7 +6,7 @@ type Node =
   | { type: "dot" }
   | { type: "sequence"; nodes: Node[] }
   | { type: "alternation"; branches: Node[] }
-  | { type: "quantifier"; node: Node; min: number; max: number }
+  | { type: "quantifier"; node: Node; min: number; max: number; usualMax: number }
   | { type: "group"; node: Node }
   | { type: "anchor" };
 
@@ -136,7 +136,16 @@ function parseUnicodePropertyEscape(
   return { spec: pattern.slice(pos + 1, end), pos: end + 1 };
 }
 
-export function generateFromRegex(pattern: string, random: Random): string {
+interface LengthRange {
+  min: number;
+  max: number;
+}
+
+/**
+ * Generate a string for the pattern. With `length`, repetitions are chosen to
+ * reach that range where the pattern allows it; callers must check the result.
+ */
+export function generateFromRegex(pattern: string, random: Random, length?: LengthRange): string {
   // Interpret `\p{...}` only when the whole pattern compiles with `u`, the
   // same condition compilePattern() uses, so generation and matching always
   // follow the same rules. Patterns that fall back to no flags (e.g. `\-`)
@@ -149,7 +158,7 @@ export function generateFromRegex(pattern: string, random: Random): string {
     unicode = false;
   }
   const ast = parse(pattern, 0, unicode);
-  return generate(ast.node, random);
+  return length ? generateWithin(ast.node, random, length) : generate(ast.node, random);
 }
 
 function generate(node: Node, random: Random): string {
@@ -167,11 +176,85 @@ function generate(node: Node, random: Random): string {
     case "alternation":
       return generate(random.pick(node.branches), random);
     case "quantifier": {
-      const count = random.int(node.min, Math.min(node.max, node.min + 5));
+      const count = random.int(node.min, node.usualMax);
       return Array.from({ length: count }, () => generate(node.node, random)).join("");
     }
     case "group":
       return generate(node.node, random);
+  }
+}
+
+function multiply(count: number, length: number): number {
+  return count === 0 || length === 0 ? 0 : count * length;
+}
+
+function lengthRange(node: Node): LengthRange {
+  switch (node.type) {
+    case "literal":
+      return { min: node.value.length, max: node.value.length };
+    case "dot":
+    case "charClass":
+      return { min: 1, max: 1 };
+    case "anchor":
+      return { min: 0, max: 0 };
+    case "sequence":
+      return node.nodes.map(lengthRange).reduce((a, b) => ({ min: a.min + b.min, max: a.max + b.max }));
+    case "alternation":
+      return node.branches
+        .map(lengthRange)
+        .reduce((a, b) => ({ min: Math.min(a.min, b.min), max: Math.max(a.max, b.max) }));
+    case "quantifier": {
+      const inner = lengthRange(node.node);
+      return { min: multiply(node.min, inner.min), max: multiply(node.max, inner.max) };
+    }
+    case "group":
+      return lengthRange(node.node);
+  }
+}
+
+function generateWithin(node: Node, random: Random, length: LengthRange): string {
+  switch (node.type) {
+    case "sequence": {
+      const ranges = node.nodes.map(lengthRange);
+      let restMin = ranges.reduce((sum, range) => sum + range.min, 0);
+      let result = "";
+      node.nodes.forEach((child, i) => {
+        restMin -= ranges[i].min;
+        const restMax = ranges.slice(i + 1).reduce((sum, range) => sum + range.max, 0);
+        result += generateWithin(child, random, {
+          min: length.min - result.length - restMax,
+          max: length.max - result.length - restMin,
+        });
+      });
+      return result;
+    }
+    case "alternation": {
+      const fitting = node.branches.filter((branch) => {
+        const range = lengthRange(branch);
+        return range.min <= length.max && range.max >= length.min;
+      });
+      return generateWithin(random.pick(fitting.length > 0 ? fitting : node.branches), random, length);
+    }
+    case "quantifier": {
+      const inner = lengthRange(node.node);
+      const needed = length.min > 0 && inner.max > 0 ? Math.max(1, Math.ceil(length.min / inner.max)) : 0;
+      const allowed = inner.min > 0 ? Math.max(0, Math.floor(length.max / inner.min)) : Infinity;
+      const lo = Math.min(node.max, Math.max(node.min, needed));
+      const hi = Math.max(lo, Math.min(node.max, allowed, Math.max(node.usualMax, lo + 5)));
+      const count = random.int(lo, hi);
+      let result = "";
+      for (let rest = count - 1; rest >= 0; rest--) {
+        result += generateWithin(node.node, random, {
+          min: length.min - result.length - multiply(rest, inner.max),
+          max: length.max - result.length - multiply(rest, inner.min),
+        });
+      }
+      return result;
+    }
+    case "group":
+      return generateWithin(node.node, random, length);
+    default:
+      return generate(node, random);
   }
 }
 
@@ -412,21 +495,25 @@ function tryQuantifier(
 
   let min: number;
   let max: number;
+  let usualMax: number;
 
   switch (ch) {
     case "*":
       min = 0;
-      max = 5;
+      max = Infinity;
+      usualMax = 5;
       pos++;
       break;
     case "+":
       min = 1;
-      max = 5;
+      max = Infinity;
+      usualMax = 5;
       pos++;
       break;
     case "?":
       min = 0;
       max = 1;
+      usualMax = 1;
       pos++;
       break;
     case "{": {
@@ -434,6 +521,7 @@ function tryQuantifier(
       if (result) {
         min = result.min;
         max = result.max;
+        usualMax = Math.min(max, min + 5);
         pos = result.pos;
       } else {
         return { node, pos };
@@ -449,7 +537,7 @@ function tryQuantifier(
     pos++;
   }
 
-  return { node: { type: "quantifier", node, min, max }, pos };
+  return { node: { type: "quantifier", node, min, max, usualMax }, pos };
 }
 
 function parseBraceQuantifier(
@@ -467,7 +555,7 @@ function parseBraceQuantifier(
     max = min;
   } else if (match[2] === "") {
     // {n,} — unbounded
-    max = min + 5;
+    max = Infinity;
   } else {
     max = parseInt(match[2], 10);
   }
