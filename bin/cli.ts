@@ -301,7 +301,7 @@ async function main(): Promise<void> {
       for (let i = 0; i < count; i++) {
         const item = await generate(schema, {
           ...options,
-          seed: options.seed ? options.seed + i : undefined,
+          seed: (options.seed ?? 1) + i,
         });
         items.push(item);
       }
