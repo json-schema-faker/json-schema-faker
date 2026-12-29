@@ -154,6 +154,55 @@ describe("Issue #897 - schema dependencies survive composition", () => {
     }
   });
 
+  const forbiddenBase: JsonSchemaObject = {
+    type: "object",
+    properties: { a: { type: "integer" }, b: { type: "integer" }, c: { type: "integer" } },
+    required: ["c"],
+    additionalProperties: false,
+  };
+
+  function forbiddenSchemas(dependency: JsonSchemaObject): JsonSchemaObject[] {
+    return [
+      { ...forbiddenBase, dependentSchemas: { a: false, c: dependency } },
+      { ...forbiddenBase, allOf: [
+        { dependentSchemas: { a: false } },
+        { dependentSchemas: { c: dependency } },
+      ] },
+    ];
+  }
+
+  test("does not generate a forbidden trigger from optional dependency properties", async () => {
+    for (const schema of forbiddenSchemas({ properties: { a: { type: "integer", minimum: 1 } } })) {
+      await check(schema);
+      await check(schema, undefined, true);
+    }
+  });
+
+  test("selects an alternative that does not require a forbidden trigger", async () => {
+    for (const schema of forbiddenSchemas({ anyOf: [{ required: ["a"] }, { required: ["b"] }] })) {
+      await check(schema);
+      await check(schema, undefined, true);
+    }
+  });
+
+  test("avoids a forbidden requirement in a nested alternative", async () => {
+    const dependency = { oneOf: [
+      { allOf: [{ required: ["a"] }] },
+      { required: ["b"] },
+    ] };
+    for (const schema of forbiddenSchemas(dependency)) {
+      await check(schema);
+      await check(schema, undefined, true);
+    }
+  });
+
+  test("still rejects a dependency that requires a forbidden trigger", async () => {
+    for (const schema of forbiddenSchemas({ required: ["a"] })) {
+      expect(() => generateSync(schema)).toThrow("Cannot satisfy schema dependency");
+      await expect(generate(schema)).rejects.toThrow("Cannot satisfy schema dependency");
+    }
+  });
+
   test("preserves a false dependency in a merged conjunction", () => {
     const schemas = [
       { dependentSchemas: { a: { required: ["b"] } } },

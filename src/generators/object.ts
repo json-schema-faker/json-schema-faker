@@ -39,28 +39,41 @@ function hasFalseConjunct(schema: JsonSchema): boolean {
     (schema.allOf?.some(hasFalseConjunct) ?? false));
 }
 
+function canAvoidForbiddenTriggers(schema: JsonSchema, forbiddenTriggers: ReadonlySet<string>): boolean {
+  if (typeof schema === "boolean") return schema;
+  if (schema.required?.some((key) => forbiddenTriggers.has(key))) return false;
+  if (schema.allOf?.some((branch) => !canAvoidForbiddenTriggers(branch, forbiddenTriggers))) return false;
+  const alternatives = schema.oneOf ?? schema.anyOf;
+  return !alternatives || alternatives.some((branch) => canAvoidForbiddenTriggers(branch, forbiddenTriggers));
+}
+
 function matchingDependencyBranches(
   dependency: JsonSchema,
   trigger: string,
   value: unknown,
+  forbiddenTriggers: ReadonlySet<string>,
 ): JsonSchemaObject[] {
   if (typeof dependency === "boolean") return [];
   const { allOf, ...base } = dependency;
   if (allOf) {
-    return [base, ...allOf].flatMap((branch) => matchingDependencyBranches(branch, trigger, value));
+    return [base, ...allOf].flatMap((branch) => matchingDependencyBranches(branch, trigger, value, forbiddenTriggers));
   }
   const alternatives = dependency.oneOf ?? dependency.anyOf;
   if (!alternatives) return [dependency];
 
-  const selected = alternatives.find((branch) => {
+  const viable = forbiddenTriggers.size > 0
+    ? alternatives.filter((branch) => canAvoidForbiddenTriggers(branch, forbiddenTriggers))
+    : alternatives;
+  const candidates = viable.length > 0 ? viable : alternatives;
+  const selected = candidates.find((branch) => {
     if (typeof branch !== "object" || branch === null) return false;
     const constraint = branch.properties?.[trigger];
     if (constraint && matchesConstraint(value, constraint)) return true;
     const notConstraint = (branch.not as JsonSchemaObject | undefined)?.properties?.[trigger];
     return !!notConstraint && !matchesConstraint(value, notConstraint);
-  }) ?? alternatives[0];
+  }) ?? candidates[0];
   return typeof selected === "object" && selected !== null
-    ? matchingDependencyBranches(selected, trigger, value)
+    ? matchingDependencyBranches(selected, trigger, value, forbiddenTriggers)
     : [];
 }
 
@@ -530,7 +543,7 @@ export function* generateObjectGen(
             continue;
           }
 
-          const branches = matchingDependencyBranches(dependency, propName, result[propName]);
+          const branches = matchingDependencyBranches(dependency, propName, result[propName], forbiddenTriggers);
           const requiredByDependency = new Set<string>();
           const propertiesByDependency = new Map<string, JsonSchema[]>();
 
@@ -566,7 +579,7 @@ export function* generateObjectGen(
             if (value !== undefined) result[key] = value;
           }
           for (const key of propertiesByDependency.keys()) {
-            if (key === propName || generatedByRequired.has(key)) continue;
+            if (key === propName || generatedByRequired.has(key) || forbiddenTriggers.has(key)) continue;
             const value = yield walkCall(propertySchema(key), createPropertyContext(childCtx, key));
             if (value !== undefined) result[key] = value;
           }
