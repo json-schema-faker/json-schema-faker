@@ -33,6 +33,29 @@ function mergePair(a: JsonSchema, b: JsonSchema): NormalizedSchemaObject {
   return result;
 }
 
+export function collectSchemaDependencies(
+  schema: JsonSchemaObject,
+  dependencies = new Map<string, JsonSchema>()
+): Map<string, JsonSchema> {
+  const add = (trigger: string, dependency: JsonSchema) => {
+    const previous = dependencies.get(trigger);
+    if (previous === undefined || previous === true) {
+      dependencies.set(trigger, dependency);
+    } else if (previous === false || dependency === false) {
+      dependencies.set(trigger, false);
+    } else if (dependency !== true) {
+      dependencies.set(trigger, { allOf: [previous, dependency] });
+    }
+  };
+  for (const [trigger, dependency] of Object.entries(schema.dependencies ?? {})) {
+    if (!Array.isArray(dependency)) add(trigger, dependency);
+  }
+  for (const [trigger, dependency] of Object.entries(schema.dependentSchemas ?? {})) {
+    add(trigger, dependency);
+  }
+  return dependencies;
+}
+
 function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject): void {
   const source = tupleToPrefixItems(input);
 
@@ -141,19 +164,11 @@ function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject):
       target.dependentRequired = Object.fromEntries(dependencies);
     }
   }
-  if (source.dependentSchemas) {
-    const dependencies = new Map(Object.entries(target.dependentSchemas ?? {}));
-    for (const [trigger, dependency] of Object.entries(source.dependentSchemas)) {
-      const previous = dependencies.get(trigger);
-      if (previous === undefined || previous === true) {
-        dependencies.set(trigger, dependency);
-      } else if (previous === false || dependency === false) {
-        dependencies.set(trigger, false);
-      } else if (dependency !== true) {
-        dependencies.set(trigger, { allOf: [previous, dependency] });
-      }
+  if (source.dependentSchemas || source.dependencies) {
+    const dependencies = collectSchemaDependencies(source, new Map(Object.entries(target.dependentSchemas ?? {})));
+    if (dependencies.size > 0) {
+      target.dependentSchemas = Object.fromEntries(dependencies);
     }
-    target.dependentSchemas = Object.fromEntries(dependencies);
   }
   if (source.additionalProperties !== undefined) {
     target.additionalProperties = source.additionalProperties;
