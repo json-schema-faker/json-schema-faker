@@ -274,6 +274,30 @@ describe("enum/const generator", () => {
     await assertValidMultipleSeeds({ enum: ["a", "b", "c"] }, 100, generate);
   });
 
+  test("enforces both inclusive and exclusive numeric bounds on the same side", async () => {
+    const schemas: JsonSchema[] = [
+      { enum: [6, 12], minimum: 10, exclusiveMinimum: 5 },
+      { enum: [6, 12], minimum: 5, exclusiveMinimum: 10 },
+      { enum: [5, 15], maximum: 10, exclusiveMaximum: 20 },
+      { enum: [5, 15], maximum: 20, exclusiveMaximum: 10 },
+      { enum: [10, 60], minimum: 50, exclusiveMinimum: 0, maximum: 100 },
+    ];
+
+    for (const schema of schemas) {
+      for (let seed = 1; seed <= 50; seed++) {
+        assertValid(schema, await generate(schema, { seed }));
+        assertValid(schema, generateSync(schema, { seed }));
+      }
+    }
+
+    await expect(
+      generate({ enum: [6], minimum: 10, exclusiveMinimum: 5 })
+    ).rejects.toThrow("enum values conflict with constraints");
+    await expect(
+      generate({ enum: [15], maximum: 10, exclusiveMaximum: 20 })
+    ).rejects.toThrow("enum values conflict with constraints");
+  });
+
   describe("github issues", () => {
     test("issue #728: invalid enums when using refs multiple times", async () => {
       const schema = {
