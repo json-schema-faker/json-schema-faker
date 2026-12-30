@@ -1,27 +1,21 @@
 import type { Random } from "../types.js";
 
 export function generateDuration(random: Random): string {
-  const parts: string[] = ["P"];
-  
-  const hasDate = random.bool();
   const hasTime = random.bool();
-  
-  if (hasDate) {
-    if (random.bool()) parts.push(`${random.int(0, 100)}Y`);
-    if (random.bool()) parts.push(`${random.int(0, 12)}M`);
-    if (random.bool()) parts.push(`${random.int(0, 30)}D`);
-  }
-  
-  if (hasTime) {
-    parts.push("T");
-    if (random.bool()) parts.push(`${random.int(0, 23)}H`);
-    if (random.bool()) parts.push(`${random.int(0, 59)}M`);
-    if (random.bool()) parts.push(`${random.int(0, 59)}S`);
-  }
-  
-  if (parts.length === 1 || (parts.length === 2 && parts[1] === "T")) {
-    parts.push("0D");
-  }
-  
-  return parts.join("");
+  const hasDate = !hasTime || random.bool();
+
+  const date = hasDate ? consecutiveUnits(random, [["Y", 100], ["M", 12], ["D", 30]]) : "";
+  const time = hasTime ? "T" + consecutiveUnits(random, [["H", 23], ["M", 59], ["S", 59]]) : "";
+
+  return `P${date}${time}`;
+}
+
+// RFC 3339 doesn't allow gaps, e.g. P1Y2D
+function consecutiveUnits(random: Random, units: [unit: string, max: number][]): string {
+  const first = random.int(0, units.length - 1);
+  const last = random.int(first, units.length - 1);
+  return units
+    .slice(first, last + 1)
+    .map(([unit, max]) => `${random.int(0, max)}${unit}`)
+    .join("");
 }
