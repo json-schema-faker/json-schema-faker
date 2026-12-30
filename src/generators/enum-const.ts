@@ -15,16 +15,12 @@ export function generateEnumConst(
     if (schema.minimum !== undefined || schema.maximum !== undefined || 
         schema.exclusiveMinimum !== undefined || schema.exclusiveMaximum !== undefined ||
         schema.multipleOf !== undefined) {
-      const min = schema.exclusiveMinimum ?? schema.minimum ?? -Infinity;
-      const max = schema.exclusiveMaximum ?? schema.maximum ?? Infinity;
-      const isExclusiveMin = schema.exclusiveMinimum !== undefined;
-      const isExclusiveMax = schema.exclusiveMaximum !== undefined;
-      
       validValues = validValues.filter((v) => {
         if (typeof v !== "number") return true;
-        const aboveMin = isExclusiveMin ? v > min : v >= min;
-        const belowMax = isExclusiveMax ? v < max : v <= max;
-        if (!aboveMin || !belowMax) return false;
+        if (schema.minimum !== undefined && v < schema.minimum) return false;
+        if (schema.exclusiveMinimum !== undefined && v <= schema.exclusiveMinimum) return false;
+        if (schema.maximum !== undefined && v > schema.maximum) return false;
+        if (schema.exclusiveMaximum !== undefined && v >= schema.exclusiveMaximum) return false;
         
         // Handle multipleOf
         if (schema.multipleOf !== undefined) {
