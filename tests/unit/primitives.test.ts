@@ -199,6 +199,35 @@ describe("numbers with only one bound", () => {
   });
 });
 
+describe("floating point numbers", () => {
+  const schemas: JsonSchema[] = [
+    { type: "number", multipleOf: 0.1 },
+    { type: "number", multipleOf: 0.01, minimum: -2, maximum: 6 },
+    { type: "number", multipleOf: 0.7, minimum: 0, maximum: 1000 },
+    { type: "number", multipleOf: 1e-7, minimum: 0, maximum: 1 },
+    { type: "number", multipleOf: 0.1, minimum: 1.1, maximum: 1.1 },
+    { type: "number", multipleOf: 0.7, minimum: 999.5 },
+    { type: "number", multipleOf: 0.7, minimum: 1000000 },
+    { type: "number", multipleOf: 0.1, exclusiveMinimum: 0.4, exclusiveMaximum: 0.6 },
+    { type: "number", multipleOf: 3, maximum: -1000 },
+    { type: "number", multipleOf: 3, minimum: 1000 },
+    { type: "number", exclusiveMinimum: 1000, exclusiveMaximum: 1000.0000000000005 },
+    { type: "number", exclusiveMinimum: 0, exclusiveMaximum: 1e-20 },
+  ];
+
+  for (const schema of schemas) {
+    test(`is valid for ${JSON.stringify(schema)}`, async () => {
+      await assertValidMultipleSeeds(schema, 200, generate);
+    });
+  }
+
+  test("has no more decimals than multipleOf", async () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      expect(String(await generate({ type: "number", multipleOf: 0.01 }, { seed }))).toMatch(/^-?\d+(\.\d{1,2})?$/);
+    }
+  });
+});
+
 describe("numbers with an inclusive and an exclusive bound on the same side", () => {
   const schemas: JsonSchema[] = [
     { type: "integer", minimum: 6000, exclusiveMinimum: 5000 },
