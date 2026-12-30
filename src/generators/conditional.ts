@@ -76,7 +76,7 @@ function thenBranch(schema: JsonSchemaObject, cond: Conditional): JsonSchemaObje
  * Negations that `else` would undo are discarded. Returns undefined when no
  * conjunct can be falsified.
  */
-function elseBranch(schema: JsonSchemaObject, cond: Conditional, random: Random): JsonSchemaObject | undefined {
+export function elseBranch(schema: JsonSchemaObject, cond: Conditional, random: Random): JsonSchemaObject | undefined {
   if (cond.if === true || cond.else === false) return undefined;
 
   const ifObj = asObject(cond.if);

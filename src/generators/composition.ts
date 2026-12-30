@@ -2,7 +2,8 @@ import type { JsonSchema, JsonSchemaObject, GenerateContext } from "../types.js"
 import { type Gen, walkCall } from "../coroutine.js";
 import { mergeSchemas } from "../merge.js";
 import { resolveRefGen } from "../ref-resolver.js";
-import { type Conditional, conditionalBranches } from "./conditional.js";
+import { type Conditional, conditionalBranches, elseBranch } from "./conditional.js";
+import { matchesScalar } from "../utils/scalar-match.js";
 
 function* resolveSchemaRefGen(schema: JsonSchemaObject, ctx: GenerateContext): Gen<JsonSchemaObject> {
   if (!schema.$ref) return schema;
@@ -254,6 +255,29 @@ function* generateNotGen(
     }
   }
 
-  // Fallback: generate from base
-  return yield walkCall(base, ctx);
+  // None of the schemas in anyOf may match
+  const excluded = Object.keys(not).length === 1 && not.anyOf ? not.anyOf : [not];
+
+  // Exclude a property or its value, as if `not` was an `if` that must fail.
+  // The random picks for one schema can rule out all options for the next one
+  for (let i = 0; i < (excluded.length > 1 ? 10 : 1); i++) {
+    let negated: JsonSchemaObject | undefined = base;
+    for (const schema of excluded) {
+      negated = negated && elseBranch(negated, { if: schema }, ctx.random);
+    }
+    if (!negated) continue;
+    try {
+      return yield walkCall(negated, ctx);
+    } catch {
+      // Try other picks, or fall back to the base schema
+    }
+  }
+
+  // Retry strings and numbers that match. Other values are not checked
+  let value: unknown;
+  for (let i = 0; i < 100; i++) {
+    value = yield walkCall(base, ctx);
+    if (!excluded.some((schema) => matchesScalar(value, schema))) break;
+  }
+  return value;
 }
