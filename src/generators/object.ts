@@ -32,6 +32,51 @@ function matchesConstraint(value: unknown, constraint: JsonSchema): boolean {
   return false;
 }
 
+// A mandatory false conjunct forbids the trigger just like a literal false
+// dependency. Do not treat false alternatives inside oneOf/anyOf that way.
+function hasFalseConjunct(schema: JsonSchema): boolean {
+  return schema === false || (typeof schema === "object" && schema !== null &&
+    (schema.allOf?.some(hasFalseConjunct) ?? false));
+}
+
+function canAvoidForbiddenTriggers(schema: JsonSchema, forbiddenTriggers: ReadonlySet<string>): boolean {
+  if (typeof schema === "boolean") return schema;
+  if (schema.required?.some((key) => forbiddenTriggers.has(key))) return false;
+  if (schema.allOf?.some((branch) => !canAvoidForbiddenTriggers(branch, forbiddenTriggers))) return false;
+  const alternatives = schema.oneOf ?? schema.anyOf;
+  return !alternatives || alternatives.some((branch) => canAvoidForbiddenTriggers(branch, forbiddenTriggers));
+}
+
+function matchingDependencyBranches(
+  dependency: JsonSchema,
+  trigger: string,
+  value: unknown,
+  forbiddenTriggers: ReadonlySet<string>,
+): JsonSchemaObject[] {
+  if (typeof dependency === "boolean") return [];
+  const { allOf, ...base } = dependency;
+  if (allOf) {
+    return [base, ...allOf].flatMap((branch) => matchingDependencyBranches(branch, trigger, value, forbiddenTriggers));
+  }
+  const alternatives = dependency.oneOf ?? dependency.anyOf;
+  if (!alternatives) return [dependency];
+
+  const viable = forbiddenTriggers.size > 0
+    ? alternatives.filter((branch) => canAvoidForbiddenTriggers(branch, forbiddenTriggers))
+    : alternatives;
+  const candidates = viable.length > 0 ? viable : alternatives;
+  const selected = candidates.find((branch) => {
+    if (typeof branch !== "object" || branch === null) return false;
+    const constraint = branch.properties?.[trigger];
+    if (constraint && matchesConstraint(value, constraint)) return true;
+    const notConstraint = (branch.not as JsonSchemaObject | undefined)?.properties?.[trigger];
+    return !!notConstraint && !matchesConstraint(value, notConstraint);
+  }) ?? candidates[0];
+  return typeof selected === "object" && selected !== null
+    ? matchingDependencyBranches(selected, trigger, value, forbiddenTriggers)
+    : [];
+}
+
 function matchingPatternSchemas(key: string, schema: JsonSchemaObject): JsonSchema[] {
   const matchingPatterns: JsonSchema[] = [];
   for (const [pattern, patSchema] of Object.entries(schema.patternProperties ?? {})) {
@@ -283,12 +328,23 @@ export function* generateObjectGen(
   // Get inferred properties if no explicit properties
   const inferredProperties = getInferredProperties(schema);
   const inferredRequired = getInferredRequired(schema, inferredProperties);
+  const forbiddenTriggers = new Set(
+    Object.entries(schema.dependentSchemas ?? {}).filter(([, dependency]) => hasFalseConjunct(dependency)).map(([key]) => key)
+  );
+  const checkForbiddenTriggers = (keys: Iterable<string>): void => {
+    for (const key of keys) {
+      if (forbiddenTriggers.has(key)) {
+        throw new Error(`Cannot satisfy schema dependency for '${key}' at ${ctx.path}`);
+      }
+    }
+  };
 
   // When maxDepth is reached, still generate required properties with primitive defaults
   // to avoid producing invalid output that violates schema constraints
   if (ctx.depth >= ctx.maxDepth) {
     const requiredAtBoundary = new Set(inferredRequired);
     expandRequiredDependencies(schema, requiredAtBoundary);
+    checkForbiddenTriggers(requiredAtBoundary);
 
     if (requiredAtBoundary.size === 0) {
       return {};
@@ -345,7 +401,7 @@ export function* generateObjectGen(
   const result: Record<string, unknown> = {};
   const definedKeys = new Set<string>();
   // Properties a matched schema dependency forbids, never backfilled
-  const forbiddenKeys = new Set<string>();
+  const forbiddenKeys = new Set(forbiddenTriggers);
   const matchedRequirements: Array<[string, string[]]> = [];
 
   const required = new Set(inferredRequired);
@@ -353,6 +409,7 @@ export function* generateObjectGen(
   // dependentRequired / array-form dependencies: promote deps of an
   // already-required trigger to required too, so they generate alongside it
   expandRequiredDependencies(schema, required);
+  checkForbiddenTriggers(required);
 
   const fillProperties = ctx.fillProperties ?? true;
   const optionalKeys = Object.keys(inferredProperties).filter((key) => !required.has(key));
@@ -362,7 +419,7 @@ export function* generateObjectGen(
   if (Object.keys(inferredProperties).length > 0) {
     for (const [key, propSchema] of Object.entries(inferredProperties)) {
       // Skip properties with impossible schemas (not: true or not: {})
-      if (isImpossibleSchema(propSchema)) {
+      if (forbiddenTriggers.has(key) || isImpossibleSchema(propSchema)) {
         continue;
       }
       
@@ -481,106 +538,50 @@ export function* generateObjectGen(
           definedKeys.add(propName + "_dep");
 
           if (typeof dependency === "boolean") {
-            // `true` is a no-op (always satisfied). `false` means the trigger's
-            // presence makes the object invalid under strict validation -- but
-            // propName is already generated by this point, so there's nothing
-            // left to retroactively undo here (same best-effort limitation as
-            // other post-hoc-unsatisfiable schemas elsewhere in this file).
+            // Modern false dependencies are handled by forbiddenTriggers.
+            // Keep the existing behavior for legacy schema dependencies.
             continue;
           }
 
-          // Find the matching branch in oneOf/anyOf/allOf based on the generated property value
-          const branches = dependency.oneOf ?? dependency.anyOf ?? dependency.allOf ?? [dependency];
-        
-          let matchingBranch: JsonSchemaObject | null = null;
-        
+          const branches = matchingDependencyBranches(dependency, propName, result[propName], forbiddenTriggers);
+          const requiredByDependency = new Set<string>();
+          const propertiesByDependency = new Map<string, JsonSchema[]>();
+
           for (const branch of branches) {
-            if (typeof branch !== "object" || branch === null) continue;
-          
-            // Check if this branch's constraints match the generated property value
-            const branchProps = branch.properties;
-            const branchNot = branch.not as JsonSchemaObject | undefined;
-          
-            // Check positive constraint first
-            if (branchProps && branchProps[propName]) {
-              const constraint = branchProps[propName];
-              const generatedValue = result[propName];
-            
-              // Check if the constraint matches the generated value
-              if (matchesConstraint(generatedValue, constraint)) {
-                matchingBranch = branch;
-                break;
-              }
+            const notSchema = branch.not as JsonSchemaObject | undefined;
+            for (const forbiddenProp of notSchema?.required ?? []) {
+              delete result[forbiddenProp];
+              forbiddenKeys.add(forbiddenProp);
             }
-          
-            // Check "not" constraint - if the property value doesn't match the "not" properties, this branch may apply
-            if (branchNot?.properties) {
-              const notPropConstraints = branchNot.properties[propName];
-              if (notPropConstraints) {
-                const generatedValue = result[propName];
-                // If generated value does NOT match the "not" constraint, this branch applies
-                if (!matchesConstraint(generatedValue, notPropConstraints)) {
-                  matchingBranch = branch;
-                  break;
-                }
-              }
+            for (const key of branch.required ?? []) {
+              requiredByDependency.add(key);
+            }
+            for (const [key, property] of Object.entries(branch.properties ?? {})) {
+              const constraints = propertiesByDependency.get(key) ?? [];
+              constraints.push(property);
+              propertiesByDependency.set(key, constraints);
             }
           }
-        
-          // If no matching branch found, use the first one or the dependency itself
-          if (!matchingBranch && branches.length > 0 && typeof branches[0] === "object") {
-            matchingBranch = branches[0] as JsonSchemaObject;
+
+          if (requiredByDependency.size > 0) {
+            matchedRequirements.push([propName, [...requiredByDependency]]);
           }
-        
-          // Handle not constraints - remove properties that should not be present
-          if (matchingBranch?.not) {
-            const notSchema = matchingBranch.not as JsonSchemaObject;
-            if (notSchema.required && Array.isArray(notSchema.required)) {
-              for (const forbiddenProp of notSchema.required) {
-                delete result[forbiddenProp];
-                forbiddenKeys.add(forbiddenProp);
-              }
-            }
-          }
-        
-          // Handle required properties from the matching branch (even without properties)
+          const propertySchema = (key: string): JsonSchema => {
+            const constraints = propertiesByDependency.get(key);
+            if (!constraints?.length) return inferredProperties[key] ?? { type: "object" };
+            return constraints.length === 1 ? constraints[0] : { allOf: constraints };
+          };
           const generatedByRequired = new Set<string>();
-          if (matchingBranch?.required) {
-            matchedRequirements.push([propName, matchingBranch.required]);
-            for (const reqProp of matchingBranch.required) {
-              // Skip the dependency property itself
-              if (reqProp === propName) continue;
-            
-              // Skip if already generated
-              if (result[reqProp] !== undefined) continue;
-            
-              generatedByRequired.add(reqProp);
-              const reqPropSchema =
-                (matchingBranch.properties as Record<string, JsonSchema>)?.[reqProp] ??
-                inferredProperties[reqProp] ??
-                { type: "object" };
-              const reqPropCtx = createPropertyContext(childCtx, reqProp);
-              const value = yield walkCall(reqPropSchema, reqPropCtx);
-              if (value !== undefined) {
-                result[reqProp] = value;
-              }
-            }
+          for (const key of requiredByDependency) {
+            if (key === propName || result[key] !== undefined) continue;
+            generatedByRequired.add(key);
+            const value = yield walkCall(propertySchema(key), createPropertyContext(childCtx, key));
+            if (value !== undefined) result[key] = value;
           }
-        
-          if (matchingBranch && matchingBranch.properties) {
-            // Generate dependent properties from the matching branch
-            for (const [depPropName, depPropSchema] of Object.entries(matchingBranch.properties)) {
-              // Skip the dependency property itself (foo)
-              if (depPropName === propName) continue;
-              // Skip properties already generated from the required pass
-              if (generatedByRequired.has(depPropName)) continue;
-            
-              const depPropCtx = createPropertyContext(childCtx, depPropName);
-              const value = yield walkCall(depPropSchema as JsonSchema, depPropCtx);
-              if (value !== undefined) {
-                result[depPropName] = value;
-              }
-            }
+          for (const key of propertiesByDependency.keys()) {
+            if (key === propName || generatedByRequired.has(key) || forbiddenTriggers.has(key)) continue;
+            const value = yield walkCall(propertySchema(key), createPropertyContext(childCtx, key));
+            if (value !== undefined) result[key] = value;
           }
         }
       }
@@ -796,6 +797,7 @@ export function* generateObjectGen(
 
   // Resolve template properties - replace #{propName} with generated values
   resolveTemplates(result, inferredProperties);
+  checkForbiddenTriggers(Object.keys(result));
 
   return result;
 }

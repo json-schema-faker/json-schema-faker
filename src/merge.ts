@@ -141,6 +141,20 @@ function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject):
       target.dependentRequired = Object.fromEntries(dependencies);
     }
   }
+  if (source.dependentSchemas) {
+    const dependencies = new Map(Object.entries(target.dependentSchemas ?? {}));
+    for (const [trigger, dependency] of Object.entries(source.dependentSchemas)) {
+      const previous = dependencies.get(trigger);
+      if (previous === undefined || previous === true) {
+        dependencies.set(trigger, dependency);
+      } else if (previous === false || dependency === false) {
+        dependencies.set(trigger, false);
+      } else if (dependency !== true) {
+        dependencies.set(trigger, { allOf: [previous, dependency] });
+      }
+    }
+    target.dependentSchemas = Object.fromEntries(dependencies);
+  }
   if (source.additionalProperties !== undefined) {
     target.additionalProperties = source.additionalProperties;
   }
