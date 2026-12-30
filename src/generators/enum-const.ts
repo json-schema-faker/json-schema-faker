@@ -49,7 +49,9 @@ export function generateEnumConst(
       const maxLen = schema.maxLength ?? Infinity;
       validValues = validValues.filter((v) => {
         if (typeof v !== "string") return true;
-        return v.length >= minLen && v.length <= maxLen;
+        let length = 0;
+        for (const _ of v) length++;
+        return length >= minLen && length <= maxLen;
       });
     }
 
