@@ -188,8 +188,15 @@ function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject):
   if (source.allOf) {
     target.allOf = [...(target.allOf ?? []), ...source.allOf];
   }
-  if (source.anyOf) target.anyOf = source.anyOf;
-  if (source.oneOf) target.oneOf = source.oneOf;
+  // A second anyOf or oneOf has to hold too, so it moves into allOf
+  for (const key of ["anyOf", "oneOf"] as const) {
+    if (!source[key]) continue;
+    if (target[key]) {
+      target.allOf = [...(target.allOf ?? []), { [key]: source[key] }];
+    } else {
+      target[key] = source[key];
+    }
+  }
 }
 
 function itemAt(schema: NormalizedSchemaObject, index: number): JsonSchema | undefined {
