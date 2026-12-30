@@ -35,6 +35,14 @@ describe("composition keywords next to each other", () => {
     });
   }
 
+  test("never picks a false branch", async () => {
+    for (const keyword of ["anyOf", "oneOf"]) {
+      await assertValidMultipleSeeds({ type: "object", [keyword]: [false, has("b")] } as JsonSchema, 50, generate);
+      await assertValidMultipleSeeds({ type: "object", allOf: [has("a")], [keyword]: [false, has("b")] } as JsonSchema, 50, generate);
+      await expect(generate({ allOf: [has("a")], [keyword]: [false] } as JsonSchema)).rejects.toThrow("'false' schema");
+    }
+  });
+
   test("uses every branch of an anyOf next to an allOf", async () => {
     const schema = { type: "object", allOf: [has("a")], anyOf: eitherOr } as JsonSchema;
     const keys = new Set<string>();

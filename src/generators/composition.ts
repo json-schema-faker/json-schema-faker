@@ -23,6 +23,14 @@ function* resolveAllOfRefsGen(allOf: JsonSchema[], ctx: GenerateContext): Gen<Js
   return resolved;
 }
 
+function possibleBranches(branches: JsonSchema[], ctx: GenerateContext): JsonSchema[] {
+  const possible = branches.filter((branch) => branch !== false);
+  if (possible.length === 0 && branches.length > 0) {
+    throw new Error(`Cannot generate value for 'false' schema at ${ctx.path}`);
+  }
+  return possible;
+}
+
 function hasConditional(schema: JsonSchema): boolean {
   return typeof schema === "object" && schema !== null && schema.if !== undefined;
 }
@@ -92,7 +100,8 @@ export function* generateCompositionGen(
   }
 
   if (oneOf) {
-    const branches = ctx.random.shuffle([...oneOf]);
+    const possible = possibleBranches(oneOf, ctx);
+    const branches = ctx.random.shuffle([...possible]);
     const others: JsonSchemaObject = { ...siblings, ...(anyOf && { anyOf }) };
 
     // Get required from base schema (from allOf merging)
@@ -134,7 +143,7 @@ export function* generateCompositionGen(
       }
     }
     // If all fail, try the first one anyway
-    const picked = oneOf[0];
+    const picked = possible[0];
     let pickedObj = typeof picked === "object" && picked !== null ? picked : {};
 
     // Resolve $ref if present to get the actual schema with required properties
@@ -160,7 +169,8 @@ export function* generateCompositionGen(
 
   if (anyOf) {
     // Try each branch until one works
-    const branches = ctx.random.shuffle([...anyOf]);
+    const possible = possibleBranches(anyOf, ctx);
+    const branches = ctx.random.shuffle([...possible]);
 
     for (const branch of branches) {
       const merged = mergeBranch(base, branch, siblings);
@@ -171,7 +181,7 @@ export function* generateCompositionGen(
       }
     }
     // If all fail, try the first one anyway
-    const picked = anyOf[0];
+    const picked = possible[0];
     const merged = mergeBranch(base, picked, siblings);
     return yield walkCall(merged, ctx);
   }
