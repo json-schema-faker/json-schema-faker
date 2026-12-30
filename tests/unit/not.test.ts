@@ -14,6 +14,7 @@ const schemas: Record<string, unknown>[] = [
   { type: "object", properties, required: ["c"], not: { anyOf: [{ required: ["a", "b"] }, { required: ["a", "c"] }] } },
   { ...kind, required: ["kind"], not: { properties: { kind: { const: "x" } } } },
   { ...kind, not: { properties: { kind: { const: "x" } }, required: ["kind"] } },
+  { ...kind, additionalProperties: false, not: { properties: { x: { const: "a" } }, required: ["x"] } },
   // strings and numbers
   { type: "string", not: { pattern: "^[a-m]" } },
   { type: "string", not: { minLength: 5 } },
@@ -33,6 +34,13 @@ describe("not", () => {
       }
     });
   }
+
+  test("excludes decimal multiples that are not exact when divided", async () => {
+    const schema = { enum: [0.3, 0.7, 0.31], not: { multipleOf: 0.1 } } as JsonSchema;
+    for (let seed = 1; seed <= 50; seed++) {
+      expect(await generate(schema, { seed })).toBe(0.31);
+    }
+  });
 
   test("leaves out either property of a pair that excludes each other", async () => {
     const schema = { type: "object", properties, not: { required: ["a", "b"] } } as JsonSchema;

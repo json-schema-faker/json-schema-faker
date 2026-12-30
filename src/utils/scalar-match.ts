@@ -28,10 +28,16 @@ export function matchesScalar(value: unknown, schema: JsonSchema): boolean {
       case "maximum": return value <= (limit as number);
       case "exclusiveMinimum": return value > (limit as number);
       case "exclusiveMaximum": return value < (limit as number);
-      case "multipleOf": return Number.isInteger(value / (limit as number));
+      case "multipleOf": return isMultiple(value, limit as number);
     }
     return STRING_KEYWORDS.has(keyword);
   });
+}
+
+// Allows for rounding, as 0.3 / 0.1 is 2.9999999999999996
+function isMultiple(value: number, divisor: number): boolean {
+  const quotient = value / divisor;
+  return Math.abs(quotient - Math.round(quotient)) <= Math.abs(quotient) * 1e-12;
 }
 
 // Keywords for the other type have no effect
