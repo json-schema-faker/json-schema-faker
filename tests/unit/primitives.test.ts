@@ -262,6 +262,22 @@ describe("enum/const generator", () => {
     expect(val).toBe("h2");
   });
 
+  test("keeps supplementary Unicode characters within enum maxLength", async () => {
+    const schema: JsonSchema = { type: "string", enum: ["😀", "ab"], maxLength: 1 };
+    const value = await generate(schema, { seed: 1 });
+    expect(value).toBe("😀");
+    assertValid(schema, value);
+  });
+
+  test("filters enum values shorter than minLength in Unicode code points", () => {
+    const schema: JsonSchema = { type: "string", enum: ["😀", "ab"], minLength: 2 };
+    for (let seed = 1; seed <= 10; seed++) {
+      const value = generateSync(schema, { seed });
+      expect(value).toBe("ab");
+      assertValid(schema, value);
+    }
+  });
+
   test("picks from enum", async () => {
     const schema = { enum: [1, "two", null, true] };
     for (let seed = 1; seed <= 50; seed++) {
