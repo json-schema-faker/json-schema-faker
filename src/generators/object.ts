@@ -1,6 +1,6 @@
 import type { JsonSchema, JsonSchemaObject, GenerateContext } from "../types.js";
 import { type Gen, walkCall } from "../coroutine.js";
-import { mergeSchemas } from "../merge.js";
+import { collectSchemaDependencies, mergeSchemas } from "../merge.js";
 import { generateFromRegex, compilePattern } from "../pattern/regex-gen.js";
 import {
   createOptionalPropertySelector,
@@ -235,34 +235,6 @@ function selectDependencyKeys(
 }
 
 /**
- * Collect (trigger -> dependency schema) pairs from Draft-07 object-form
- * `dependencies` and Draft 2019-09+ `dependentSchemas`, sharing the same
- * branch-matching generation logic below. Boolean schemas are valid here
- * too (JSON Schema allows `dependentSchemas: { a: false }`) and are kept
- * as-is rather than silently dropped -- the caller decides how to handle
- * `true`/`false`.
- */
-function getSchemaDependencyEntries(schema: JsonSchemaObject): Array<[string, JsonSchema]> {
-  const entries: Array<[string, JsonSchema]> = [];
-
-  if (schema.dependencies) {
-    for (const [trigger, dependency] of Object.entries(schema.dependencies)) {
-      if (!Array.isArray(dependency)) {
-        entries.push([trigger, dependency as JsonSchema]);
-      }
-    }
-  }
-
-  if (schema.dependentSchemas) {
-    for (const [trigger, dependency] of Object.entries(schema.dependentSchemas)) {
-      entries.push([trigger, dependency]);
-    }
-  }
-
-  return entries;
-}
-
-/**
  * Generate a value for `key` if it's still missing, falling back through
  * patternProperties / additionalProperties the same way the main property
  * loop does. Used to backfill dependentRequired/dependencies-array targets
@@ -328,8 +300,9 @@ export function* generateObjectGen(
   // Get inferred properties if no explicit properties
   const inferredProperties = getInferredProperties(schema);
   const inferredRequired = getInferredRequired(schema, inferredProperties);
+  const schemaDependencies = collectSchemaDependencies(schema);
   const forbiddenTriggers = new Set(
-    Object.entries(schema.dependentSchemas ?? {}).filter(([, dependency]) => hasFalseConjunct(dependency)).map(([key]) => key)
+    [...schemaDependencies].filter(([, dependency]) => hasFalseConjunct(dependency)).map(([key]) => key)
   );
   const checkForbiddenTriggers = (keys: Iterable<string>): void => {
     for (const key of keys) {
@@ -532,14 +505,12 @@ export function* generateObjectGen(
     // Draft 2019-09+ `dependentSchemas`). If a property is present, add
     // properties from the matching branch of the dependency schema.
     {
-      for (const [propName, dependency] of getSchemaDependencyEntries(schema)) {
+      for (const [propName, dependency] of schemaDependencies) {
         // Check if the property was generated
         if (result[propName] !== undefined && !definedKeys.has(propName + "_dep")) {
           definedKeys.add(propName + "_dep");
 
           if (typeof dependency === "boolean") {
-            // Modern false dependencies are handled by forbiddenTriggers.
-            // Keep the existing behavior for legacy schema dependencies.
             continue;
           }
 
@@ -735,7 +706,7 @@ export function* generateObjectGen(
       // removing the trigger. Retry from the original keys, not a partially
       // trimmed object (which may have already lost feasible alternatives).
       const dependencies = [...entries, ...matchedRequirements];
-      const schemaTriggers = new Set(getSchemaDependencyEntries(schema).map(([trigger]) => trigger));
+      const schemaTriggers = new Set(schemaDependencies.keys());
       const available = new Set(keys);
       const eligible = (key: string) => {
         if (forbiddenKeys.has(key) || (schemaTriggers.has(key) && !available.has(key))) return false;
