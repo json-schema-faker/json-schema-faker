@@ -1,9 +1,43 @@
 import { describe, test, expect } from "bun:test";
-import { generate } from "../../src/index.js";
+import { generate, generateSync } from "../../src/index.js";
 import { assertValid, assertValidMultipleSeeds } from "../helpers/validate.js";
 import type { JsonSchema } from "../../src/types.js";
 
 describe("allOf", () => {
+  const impossible: [string, JsonSchema][] = [
+    ["root", false],
+    ["member", { allOf: [{ type: "string" }, false] }],
+    ["nested member", { allOf: [{ allOf: [false] }] }],
+    ["local reference", { $defs: { never: false }, allOf: [{ $ref: "#/$defs/never" }] }],
+  ];
+
+  for (const [name, schema] of impossible) {
+    test(`rejects a false schema at the ${name}`, async () => {
+      const original = structuredClone(schema);
+      for (const seed of [1, 42]) {
+        await expect(generate(schema, { seed })).rejects.toThrow("'false' schema");
+        expect(() => generateSync(schema, { seed })).toThrow("'false' schema");
+      }
+      expect(schema).toEqual(original);
+    });
+  }
+
+  test("ignores true members and retries an alternative to an impossible allOf", async () => {
+    const schema: JsonSchema = {
+      $defs: { anything: true },
+      anyOf: [
+        { allOf: [false, { const: "invalid" }] },
+        { allOf: [true, { $ref: "#/$defs/anything" }, { const: "valid" }] },
+      ],
+    };
+    const original = structuredClone(schema);
+    for (let seed = 1; seed <= 10; seed++) {
+      assertValid(schema, await generate(schema, { seed }));
+      assertValid(schema, generateSync(schema, { seed }));
+    }
+    expect(schema).toEqual(original);
+  });
+
   test("merges numeric bounds", async () => {
     const schema = {
       allOf: [
