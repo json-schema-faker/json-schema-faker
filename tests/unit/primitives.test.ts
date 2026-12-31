@@ -307,6 +307,18 @@ describe("enum/const generator", () => {
     }
   });
 
+  test("applies pattern only to string enum values", async () => {
+    const pattern = "^[A-Z]+$";
+    const schema: JsonSchema = { type: "string", enum: ["PAID", "draft"], pattern };
+    assertValid(schema, await generate(schema, { seed: 1 }));
+    expect(generateSync({ enum: [null, "draft"], pattern }, { seed: 1 })).toBeNull();
+  });
+
+  test("reports the pattern when it excludes every enum value", () => {
+    expect(() => generateSync({ enum: ["draft"], pattern: "^[A-Z]+$" }))
+      .toThrow("pattern: ^[A-Z]+$");
+  });
+
   test("picks from enum", async () => {
     const schema = { enum: [1, "two", null, true] };
     for (let seed = 1; seed <= 50; seed++) {
