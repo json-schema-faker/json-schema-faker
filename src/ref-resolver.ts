@@ -1,4 +1,5 @@
 import type { JsonSchema, JsonSchemaObject, GenerateContext } from "./types.js";
+import { mergeRefSiblings } from "./merge.js";
 import { resolveFragment } from "./remote-resolver.js";
 import { type Gen, isPromiseLike } from "./coroutine.js";
 
@@ -143,7 +144,7 @@ export function* resolveRefGen(
     Object.entries(siblings).filter(([k]) => !ANNOTATION_KEYWORDS.has(k))
   );
   if (Object.keys(generativeSiblings).length > 0 && typeof resolved === "object" && resolved !== null) {
-    resolved = { ...(resolved as JsonSchemaObject), ...generativeSiblings };
+    resolved = mergeRefSiblings(resolved as JsonSchemaObject, generativeSiblings);
   }
 
   const newCtx: GenerateContext = {
