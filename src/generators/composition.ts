@@ -23,6 +23,18 @@ function* resolveAllOfRefsGen(allOf: JsonSchema[], ctx: GenerateContext): Gen<Js
   return resolved;
 }
 
+function possibleBranches(branches: JsonSchema[], ctx: GenerateContext): JsonSchema[] {
+  const possible = branches.filter((branch) => branch !== false);
+  if (possible.length === 0 && branches.length > 0) {
+    throw new Error(`Cannot generate value for 'false' schema at ${ctx.path}`);
+  }
+  return possible;
+}
+
+function hasConditional(schema: JsonSchema): boolean {
+  return typeof schema === "object" && schema !== null && schema.if !== undefined;
+}
+
 export function* generateCompositionGen(
   schema: JsonSchemaObject,
   ctx: GenerateContext
@@ -30,7 +42,20 @@ export function* generateCompositionGen(
   // Extract non-composition keywords as base schema
   const { allOf, anyOf, oneOf, not, if: ifSchema, then: thenSchema, else: elseSchema, ...base } = schema;
 
-  if (allOf) {
+  // mergeSchemas drops if/then/else, and allOf, anyOf and oneOf may constrain the
+  // same value. Turn the picked branch into a member of allOf in these cases, so
+  // that the remaining keywords are applied too
+  function mergeBranch(own: JsonSchemaObject, branch: JsonSchema, others: JsonSchemaObject): JsonSchemaObject {
+    if (Object.keys(others).length === 0 && !hasConditional(branch)) return mergeSchemas([own, branch]);
+    return { ...own, ...others, allOf: [...(allOf ?? []), branch] };
+  }
+
+  const siblings: JsonSchemaObject = {
+    ...(allOf && { allOf }),
+    ...(ifSchema !== undefined && { if: ifSchema, then: thenSchema, else: elseSchema }),
+  };
+
+  if (allOf && !anyOf && !oneOf) {
     const resolvedRefs = yield* resolveAllOfRefsGen(allOf, ctx);
 
     // mergeSchemas has no way to combine several if/then/else, so set them
@@ -75,7 +100,9 @@ export function* generateCompositionGen(
   }
 
   if (oneOf) {
-    const branches = ctx.random.shuffle([...oneOf]);
+    const possible = possibleBranches(oneOf, ctx);
+    const branches = ctx.random.shuffle([...possible]);
+    const others: JsonSchemaObject = { ...siblings, ...(anyOf && { anyOf }) };
 
     // Get required from base schema (from allOf merging)
     const baseRequired = base.required ?? [];
@@ -100,7 +127,7 @@ export function* generateCompositionGen(
         required: combinedRequired
       };
 
-      const merged = mergeSchemas([baseWithBranchRequired, branchObj]);
+      const merged = mergeBranch(baseWithBranchRequired, branchObj, others);
 
       // Create context with optionalsProbability: 0 to only generate required properties
       const oneOfCtx: GenerateContext = {
@@ -116,7 +143,7 @@ export function* generateCompositionGen(
       }
     }
     // If all fail, try the first one anyway
-    const picked = oneOf[0];
+    const picked = possible[0];
     let pickedObj = typeof picked === "object" && picked !== null ? picked : {};
 
     // Resolve $ref if present to get the actual schema with required properties
@@ -131,7 +158,7 @@ export function* generateCompositionGen(
       ...base,
       required: combinedRequired
     };
-    const merged = mergeSchemas([baseWithPickedRequired, pickedObj]);
+    const merged = mergeBranch(baseWithPickedRequired, pickedObj, others);
     const oneOfCtx: GenerateContext = {
       ...ctx,
       optionalsProbability: 0,
@@ -142,10 +169,11 @@ export function* generateCompositionGen(
 
   if (anyOf) {
     // Try each branch until one works
-    const branches = ctx.random.shuffle([...anyOf]);
+    const possible = possibleBranches(anyOf, ctx);
+    const branches = ctx.random.shuffle([...possible]);
 
     for (const branch of branches) {
-      const merged = mergeSchemas([base, branch]);
+      const merged = mergeBranch(base, branch, siblings);
       try {
         return yield walkCall(merged, ctx);
       } catch {
@@ -153,8 +181,8 @@ export function* generateCompositionGen(
       }
     }
     // If all fail, try the first one anyway
-    const picked = anyOf[0];
-    const merged = mergeSchemas([base, picked]);
+    const picked = possible[0];
+    const merged = mergeBranch(base, picked, siblings);
     return yield walkCall(merged, ctx);
   }
 
