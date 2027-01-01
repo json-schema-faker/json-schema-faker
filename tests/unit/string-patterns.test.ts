@@ -47,6 +47,15 @@ describe("string pattern generator", () => {
   ])("keeps %s with minLength %p and maxLength %p", async (pattern, minLength, maxLength) => {
     await assertValidMultipleSeeds({ type: "string", pattern, minLength, maxLength }, 100, generate);
   });
+
+  test.each([
+    ["\\.com$", 10],
+    ["[0-9]$", 3],
+    ["^[a-z]", 3],
+    ["foo", 5],
+  ])("keeps %s when padding to minLength %p", async (pattern, minLength) => {
+    await assertValidMultipleSeeds({ type: "string", pattern, minLength }, 100, generate);
+  });
 });
 
 describe("string format generator", () => {
