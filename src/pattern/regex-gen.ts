@@ -373,7 +373,53 @@ function seq(nodes: Node[]): Node {
   return { type: "sequence", nodes };
 }
 
+const CONTROL_ESCAPES: Record<string, string> = {
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  f: "\f",
+  v: "\v",
+  "0": "\0",
+};
+
+/**
+ * Decode an escape that stands for one character (`\n`, `\x41`, `\u0041`,
+ * `\u{1F600}`, `\cJ`), where `pos` points just after the backslash. Returns
+ * null for anything else, including incomplete forms such as a lone `\x`.
+ */
+function parseCharacterEscape(
+  pattern: string,
+  pos: number,
+  unicode: boolean
+): { value: string; pos: number } | null {
+  const ch = pattern[pos];
+  if (ch in CONTROL_ESCAPES) {
+    return { value: CONTROL_ESCAPES[ch], pos: pos + 1 };
+  }
+
+  const rest = pattern.slice(pos);
+  const hex =
+    rest.match(/^x([0-9a-fA-F]{2})/) ??
+    rest.match(/^u([0-9a-fA-F]{4})/) ??
+    (unicode ? rest.match(/^u\{([0-9a-fA-F]+)\}/) : null);
+  if (hex) {
+    return { value: String.fromCodePoint(parseInt(hex[1], 16)), pos: pos + hex[0].length };
+  }
+
+  const control = rest.match(/^c([a-zA-Z])/);
+  if (control) {
+    return { value: String.fromCharCode(control[1].charCodeAt(0) % 32), pos: pos + 2 };
+  }
+
+  return null;
+}
+
 function parseEscape(pattern: string, pos: number, unicode: boolean): { node: Node; pos: number } {
+  const character = parseCharacterEscape(pattern, pos, unicode);
+  if (character) {
+    return { node: { type: "literal", value: character.value }, pos: character.pos };
+  }
+
   const ch = pattern[pos];
   pos++;
 
@@ -423,6 +469,47 @@ function parseEscape(pattern: string, pos: number, unicode: boolean): { node: No
   }
 }
 
+type ClassAtom =
+  | { value: string; pos: number }
+  | { value?: undefined; set: Iterable<string>; pos: number };
+
+/** Read one character, or one class escape such as `\d`, inside `[...]`. */
+function parseClassAtom(pattern: string, pos: number, unicode: boolean): ClassAtom {
+  if (pattern[pos] !== "\\" || pos + 1 >= pattern.length) {
+    return { value: pattern[pos], pos: pos + 1 };
+  }
+
+  pos++;
+  const ch = pattern[pos];
+  if (ch === "p" || ch === "P") {
+    const parsed = parseUnicodePropertyEscape(pattern, pos + 1);
+    if (parsed) {
+      const entry = unicodePropertyChars(parsed.spec);
+      if (unicode) {
+        return { set: ch === "p" ? entry.positive : entry.complement, pos: parsed.pos };
+      }
+    }
+  }
+
+  const character = parseCharacterEscape(pattern, pos, unicode);
+  if (character) {
+    return character;
+  }
+
+  switch (ch) {
+    case "d":
+      return { set: DIGIT_CHARS, pos: pos + 1 };
+    case "w":
+      return { set: WORD_CHARS, pos: pos + 1 };
+    case "s":
+      return { set: SPACE_CHARS, pos: pos + 1 };
+    case "b":
+      return { value: "\b", pos: pos + 1 };
+    default:
+      return { value: ch, pos: pos + 1 };
+  }
+}
+
 function parseCharClass(pattern: string, pos: number, unicode: boolean): { node: Node; pos: number } {
   pos++; // skip '['
   let negated = false;
@@ -434,50 +521,29 @@ function parseCharClass(pattern: string, pos: number, unicode: boolean): { node:
   const chars: string[] = [];
 
   while (pos < pattern.length && pattern[pos] !== "]") {
-    if (pattern[pos] === "\\" && pos + 1 < pattern.length) {
-      pos++;
-      const ch = pattern[pos];
-      if (ch === "p" || ch === "P") {
-        const parsed = parseUnicodePropertyEscape(pattern, pos + 1);
-        if (parsed) {
-          const entry = unicodePropertyChars(parsed.spec);
-          if (unicode) {
-            chars.push(...(ch === "p" ? entry.positive : entry.complement));
-            pos = parsed.pos;
-            continue;
-          }
+    const atom = parseClassAtom(pattern, pos, unicode);
+    pos = atom.pos;
+
+    // Check for range; either end may be written as an escape
+    if (atom.value !== undefined && pattern[pos] === "-" && pos + 1 < pattern.length && pattern[pos + 1] !== "]") {
+      const last = parseClassAtom(pattern, pos + 1, unicode);
+      if (last.value !== undefined) {
+        const end = last.value.codePointAt(0)!;
+        for (let c = atom.value.codePointAt(0)!; c <= end; c++) {
+          chars.push(String.fromCodePoint(c));
         }
+        pos = last.pos;
+        continue;
       }
-      switch (ch) {
-        case "d":
-          chars.push(...DIGIT_CHARS);
-          break;
-        case "w":
-          chars.push(...WORD_CHARS);
-          break;
-        case "s":
-          chars.push(...SPACE_CHARS);
-          break;
-        default:
-          chars.push(ch);
-      }
-      pos++;
-      continue;
     }
 
-    // Check for range
-    if (pos + 2 < pattern.length && pattern[pos + 1] === "-" && pattern[pos + 2] !== "]") {
-      const start = pattern.charCodeAt(pos);
-      const end = pattern.charCodeAt(pos + 2);
-      for (let c = start; c <= end; c++) {
-        chars.push(String.fromCharCode(c));
+    if (atom.value !== undefined) {
+      chars.push(atom.value);
+    } else {
+      for (const c of atom.set) {
+        chars.push(c);
       }
-      pos += 3;
-      continue;
     }
-
-    chars.push(pattern[pos]);
-    pos++;
   }
 
   pos++; // skip ']'

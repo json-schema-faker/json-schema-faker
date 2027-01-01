@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { generate } from "../../src/index.js";
 import { assertValid, assertValidMultipleSeeds } from "../helpers/validate.js";
+import { compilePattern } from "../../src/pattern/regex-gen.js";
 
 describe("string pattern generator", () => {
   test("generates matching simple pattern", async () => {
@@ -99,6 +100,28 @@ describe("string format generator", () => {
       const val = await generate(schema, { seed });
       assertValid(schema, val);
       expect(val).toMatch(rfc3339);
+    }
+  });
+
+  test.each([
+    // outside a class
+    "^a\\tb\\nc\\r\\f\\v\\0$",
+    "^\\x41\\u0042\\cJ$",
+    "^\\u{1F600}{2}$",
+    // inside a class, alone and as range ends
+    "^[\\x20-\\x7E]{8}$",
+    "^[\\u0041-\\u005A]{8}$",
+    "^[\\t\\n]{8}$",
+    "^[a\\-z]{8}$",
+    "^[\\u{1F600}-\\u{1F64F}]$",
+    // identity escapes and incomplete escapes stay literal
+    "^\\.\\-\\x$",
+  ])("honours the character escapes in %s", async (pattern) => {
+    const schema = { type: "string" as const, pattern };
+    const regex = compilePattern(pattern);
+    for (let seed = 1; seed <= 30; seed++) {
+      const val = await generate(schema, { seed }) as string;
+      expect(val).toMatch(regex);
     }
   });
 });
