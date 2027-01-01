@@ -15,6 +15,21 @@ export function mergeSchemas(schemas: JsonSchema[]): JsonSchemaObject {
 }
 
 /**
+ * Merge the keywords next to a $ref into its target, as both have to hold.
+ * Of keywords that mergeSchemas does not know, the one next to the $ref is kept
+ */
+export function mergeRefSiblings(target: JsonSchemaObject, siblings: JsonSchemaObject): JsonSchemaObject {
+  // The type goes first, as it is the one mergeSchemas keeps if none is in common
+  const merged = mergeSchemas([{ type: siblings.type }, target, siblings]);
+  for (const [key, value] of Object.entries({ ...target, ...siblings })) {
+    // mergeSchemas may have rewritten these to other keywords
+    if (key in merged || ["items", "additionalItems", "contains", "dependencies"].includes(key)) continue;
+    merged[key] = value;
+  }
+  return merged;
+}
+
+/**
  * Merge two JSON schemas together, returning a new merged schema
  */
 function mergePair(a: JsonSchema, b: JsonSchema): NormalizedSchemaObject {
@@ -223,9 +238,9 @@ function mergeItems(a: JsonSchema | undefined, b: JsonSchema | undefined): JsonS
   if (a === undefined || a === true) return b;
   if (b === undefined || b === true) return a;
   if (a === false || b === false) return false;
-  // Keywords next to a $ref replace those of its target, so let allOf merge
-  // them after it is resolved. Without duplicates, which a recursive $ref
-  // would multiply at every level
+  // Two different $ref cannot be merged before they are resolved, so let allOf
+  // do that. Without duplicates, which a recursive $ref would multiply at
+  // every level
   if (a.$ref !== b.$ref) {
     const members = [a, b].flatMap((s) => (s.allOf && Object.keys(s).length === 1 ? s.allOf : [s]));
     return { allOf: [...new Map(members.map((s) => [JSON.stringify(s), s])).values()] };
