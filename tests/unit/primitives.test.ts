@@ -314,6 +314,14 @@ describe("enum/const generator", () => {
     expect(generateSync({ enum: [null, "draft"], pattern }, { seed: 1 })).toBeNull();
   });
 
+  test("skips unsupported enum patterns and keeps other constraints", async () => {
+    const pattern = "(?i)^x";
+    const schema: JsonSchema = { type: "string", enum: ["x1", "X2"] };
+    const options = { seed: 1 };
+    expect(await generate({ ...schema, pattern }, options)).toBe(await generate(schema, options));
+    expect(generateSync({ enum: [2, 1], minimum: 2, pattern }, options)).toBe(2);
+  });
+
   test("reports the pattern when it excludes every enum value", () => {
     expect(() => generateSync({ enum: ["draft"], pattern: "^[A-Z]+$" }))
       .toThrow("pattern: ^[A-Z]+$");

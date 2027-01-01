@@ -53,8 +53,13 @@ export function generateEnumConst(
     }
 
     if (schema.pattern !== undefined) {
-      const pattern = compilePattern(schema.pattern);
-      validValues = validValues.filter((v) => typeof v !== "string" || pattern.test(v));
+      try {
+        const pattern = compilePattern(schema.pattern);
+        validValues = validValues.filter((v) => typeof v !== "string" || pattern.test(v));
+      } catch (err) {
+        // Keep the remaining candidates for patterns from other regex dialects.
+        if (!(err instanceof SyntaxError)) throw err;
+      }
     }
 
     // Filter based on array item count constraints
