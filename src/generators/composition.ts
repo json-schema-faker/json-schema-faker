@@ -4,21 +4,20 @@ import { mergeSchemas } from "../merge.js";
 import { resolveRefGen } from "../ref-resolver.js";
 import { type Conditional, conditionalBranches } from "./conditional.js";
 
-function* resolveSchemaRefGen(schema: JsonSchemaObject, ctx: GenerateContext): Gen<JsonSchemaObject> {
-  if (!schema.$ref) return schema;
+function* resolveSchemaRefGen(schema: JsonSchema, ctx: GenerateContext): Gen<JsonSchema> {
+  if (typeof schema === "boolean" || !schema.$ref) return schema;
   const resolved = yield* resolveRefGen(schema, ctx);
-  return resolved.schema as JsonSchemaObject;
+  return resolved.schema;
 }
 
 function* resolveAllOfRefsGen(allOf: JsonSchema[], ctx: GenerateContext): Gen<JsonSchemaObject[]> {
   const resolved: JsonSchemaObject[] = [];
   for (const item of allOf) {
-    if (typeof item === "object" && item !== null && "$ref" in item) {
-      const res = yield* resolveSchemaRefGen(item as JsonSchemaObject, ctx);
-      resolved.push(res);
-    } else if (typeof item === "object" && item !== null) {
-      resolved.push(item as JsonSchemaObject);
+    const member = yield* resolveSchemaRefGen(item, ctx);
+    if (member === false) {
+      throw new Error(`Cannot generate value for 'false' schema at ${ctx.path}`);
     }
+    if (member !== true) resolved.push(member);
   }
   return resolved;
 }
