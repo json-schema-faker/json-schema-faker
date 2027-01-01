@@ -95,6 +95,43 @@ describe("Issue #897 - patterns in allOf", () => {
     await check({ enum: ["AZ", "BZ", "AX"], pattern: "^A", allOf: [{ pattern: "Z$" }] });
   });
 
+  test("skips unsupported regex syntax without dropping the other patterns or properties", async () => {
+    const invalid = { pattern: "(?i)^x" };
+    const valid = { pattern: "^x" };
+    for (const allOf of [[invalid, valid], [valid, invalid], [valid, invalid, { pattern: "z$" }]]) {
+      const schema = {
+        type: "object",
+        required: ["id", "code"],
+        properties: { id: { type: "integer" }, code: { type: "string", allOf } },
+      };
+      const value = await generate(schema, { seed: 42 });
+      expect(generateSync(schema, { seed: 42 })).toEqual(value);
+      // AJV also rejects the unsupported syntax. Validate the remaining constraints.
+      assertValid({
+        ...schema,
+        properties: { ...schema.properties, code: { type: "string", allOf: allOf.filter(p => p !== invalid) } },
+      }, value);
+    }
+  });
+
+  test("keeps the length bounds when none of the merged patterns compile", async () => {
+    const base = { type: "string", minLength: 4, maxLength: 4 };
+    const schema = { ...base, allOf: [{ pattern: "(?i)^x" }, { pattern: "(?i)y$" }] };
+    const value = await generate(schema, { seed: 42 });
+    expect(generateSync(schema, { seed: 42 })).toEqual(value);
+    assertValid(base, value);
+  });
+
+  test("overlaps a prefix with lengths specified only in the pattern", async () => {
+    for (const allOf of [
+      [{ pattern: "^[0-9]{10}$" }, { pattern: "^55" }],
+      [{ pattern: "^.{3}$" }, { pattern: "^(a|b)" }],
+    ]) {
+      await check({ type: "string", allOf });
+      await check({ type: "string", allOf: [...allOf].reverse() });
+    }
+  });
+
   test("rejects incompatible patterns instead of silently losing one", async () => {
     const schema = { type: "string", allOf: [{ pattern: "^A" }, { pattern: "^Z" }] };
     expect(() => generateSync(schema, { seed: 42 })).toThrow(/pattern/);

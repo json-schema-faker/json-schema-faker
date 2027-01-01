@@ -107,11 +107,28 @@ export function generateString(
   return result;
 }
 
-function generateMatchingAll(patterns: string[], ctx: GenerateContext, min: number, max: number): string {
-  const expressions = patterns.map(compilePattern);
+function generateMatchingAll(sources: string[], ctx: GenerateContext, min: number, max: number): string {
+  const patterns = sources.flatMap((source) => {
+    try {
+      return [{ source, expression: compilePattern(source) }];
+    } catch (err) {
+      // As in generateEnumConst, skip syntax from other regex dialects.
+      if (!(err instanceof SyntaxError)) throw err;
+      return [];
+    }
+  });
+  if (patterns.length < 2) {
+    // Use the normal single-pattern or plain string path without the merged patterns.
+    return generateString({
+      pattern: patterns[0]?.source,
+      minLength: min,
+      maxLength: Number.isFinite(max) ? max : undefined,
+    }, ctx);
+  }
+
   const matches = (value: string) => {
     const length = [...value].length;
-    return length >= min && length <= max && expressions.every((expr) => expr.test(value));
+    return length >= min && length <= max && patterns.every(({ expression }) => expression.test(value));
   };
   const start = ctx.random.int(0, patterns.length - 1);
   const padding = ctx.random.next();
@@ -129,10 +146,10 @@ function generateMatchingAll(patterns: string[], ctx: GenerateContext, min: numb
         const padded = left + padString("", gap, ctx) + right;
         if (matches(padded)) return padded;
       }
-      return left + right;
+      // A pattern can set its own length even when maxLength is absent.
+      if (matches(left + right)) return left + right;
     }
-    // A larger overlap can be needed even if a shorter one fits maxLength.
-    const required = length - max;
+    const required = Math.max(0, length - max);
     const allowed = Math.min(prefixLength, suffix.length, length - min);
     const overlap = allowed > required ? required + (attempt % (allowed - required + 1)) : required;
     return left + suffix.slice(overlap).join("");
@@ -143,15 +160,15 @@ function generateMatchingAll(patterns: string[], ctx: GenerateContext, min: numb
     let value = "";
     for (let offset = 0; offset < patterns.length; offset++) {
       const i = (start + attempt + offset) % patterns.length;
-      const part = generateFromRegex(patterns[i], ctx.random, { min: attempt % 2 ? min : 0, max });
+      const part = generateFromRegex(patterns[i].source, ctx.random, { min: attempt % 2 ? min : 0, max });
       if (matches(part)) return part;
       if (offset === 0) {
         value = part;
         continue;
       }
-      if (expressions[i].test(value) && [...value].length >= min) continue;
+      if (patterns[i].expression.test(value) && [...value].length >= min) continue;
       const appended = join(value, part, attempt);
-      value = expressions[i].test(appended) ? appended : join(part, value, attempt);
+      value = patterns[i].expression.test(appended) ? appended : join(part, value, attempt);
       if (matches(value)) return value;
     }
   }
