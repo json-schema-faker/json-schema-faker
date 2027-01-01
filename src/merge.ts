@@ -185,6 +185,16 @@ function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject):
       target.dependentSchemas = Object.fromEntries(dependencies);
     }
   }
+  if (source.propertyNames !== undefined) {
+    const previous = target.propertyNames;
+    if (previous === undefined || previous === true) {
+      target.propertyNames = source.propertyNames;
+    } else if (previous === false || source.propertyNames === false) {
+      target.propertyNames = false;
+    } else if (source.propertyNames !== true) {
+      target.propertyNames = { allOf: [previous, source.propertyNames] };
+    }
+  }
   if (source.additionalProperties !== undefined) {
     target.additionalProperties = source.additionalProperties;
   }
