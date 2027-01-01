@@ -47,6 +47,34 @@ describe("string pattern generator", () => {
   ])("keeps %s with minLength %p and maxLength %p", async (pattern, minLength, maxLength) => {
     await assertValidMultipleSeeds({ type: "string", pattern, minLength, maxLength }, 100, generate);
   });
+
+  test.each([
+    "^\\t\\n\\r\\f\\v$",
+    "^\\cA\\0$",
+    "^\\x41\\u0042$",
+    "^[\\x41-\\x43]$",
+    "^[\\u4e00-\\u9fa5]{2,4}$",
+    "^[^\\u0000-\\u0060]{5}$",
+    "^[!-\\/]{5}$",
+    "^[\\t\\b]+$",
+    "^\\u{1F600}{2}$",
+    "^[\\u{1F600}-\\u{1F610}]$",
+    "^[\\uD83D\\uDE00-\\uD83D\\uDE4F]$",
+    "^[😀-😎]{3}$",
+  ])("generates the characters that %s escapes", async (pattern) => {
+    await assertValidMultipleSeeds({ type: "string", pattern }, 50, generate);
+  });
+
+  test.each([
+    "^[\\D]{5}$",
+    "^[\\W]{5}$",
+    "^[\\S]{5}$",
+    "^[^\\D]{5}$",
+    "^[^\\W]{5}$",
+    "^[^\\S]{5}$",
+  ])("reads the negated class escape in %s", async (pattern) => {
+    await assertValidMultipleSeeds({ type: "string", pattern }, 50, generate);
+  });
 });
 
 describe("string format generator", () => {

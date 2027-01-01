@@ -136,6 +136,48 @@ function parseUnicodePropertyEscape(
   return { spec: pattern.slice(pos + 1, end), pos: end + 1 };
 }
 
+const CONTROL_ESCAPES: Record<string, string> = { f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+
+/**
+ * Parse an escape that stands for one specific character: `\n`, `\cJ`, `\0`,
+ * `\x41`, `\u0041` and, when the pattern compiles with `u`, `\u{1F600}`.
+ * Returns null for any other escape.
+ */
+function parseCharacterEscape(
+  pattern: string,
+  pos: number,
+  unicode: boolean
+): { value: string; pos: number } | null {
+  const ch = pattern[pos];
+  if (ch in CONTROL_ESCAPES) {
+    return { value: CONTROL_ESCAPES[ch], pos: pos + 1 };
+  }
+
+  const rest = pattern.slice(pos, pos + 12);
+  const control = /^c([a-zA-Z])/.exec(rest);
+  if (control) {
+    return { value: String.fromCharCode(control[1].charCodeAt(0) % 32), pos: pos + 2 };
+  }
+  if (/^0(?!\d)/.test(rest)) {
+    return { value: "\0", pos: pos + 1 };
+  }
+
+  const hex =
+    (unicode && /^u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})/.exec(rest)) ||
+    /^x([0-9a-fA-F]{2})/.exec(rest) ||
+    /^u([0-9a-fA-F]{4})/.exec(rest);
+  if (hex) {
+    const units = hex.slice(1).map((digits) => parseInt(digits, 16));
+    return { value: String.fromCharCode(...units), pos: pos + hex[0].length };
+  }
+
+  const codePoint = unicode && /^u\{([0-9a-fA-F]+)\}/.exec(pattern.slice(pos));
+  if (codePoint) {
+    return { value: String.fromCodePoint(parseInt(codePoint[1], 16)), pos: pos + codePoint[0].length };
+  }
+  return null;
+}
+
 interface LengthRange {
   min: number;
   max: number;
@@ -418,9 +460,55 @@ function parseEscape(pattern: string, pos: number, unicode: boolean): { node: No
         pos: parsed.pos,
       };
     }
-    default:
+    default: {
+      const character = parseCharacterEscape(pattern, pos - 1, unicode);
+      if (character) {
+        return { node: { type: "literal", value: character.value }, pos: character.pos };
+      }
       return { node: { type: "literal", value: ch }, pos };
+    }
   }
+}
+
+function printableExcept(excluded: string): string[] {
+  return [...PRINTABLE].filter((c) => !excluded.includes(c));
+}
+
+function parseClassCharacter(
+  pattern: string,
+  pos: number,
+  unicode: boolean
+): { value: string; pos: number } {
+  if (pattern[pos] === "\\" && pos + 1 < pattern.length) {
+    if (pattern[pos + 1] === "b") {
+      return { value: "\b", pos: pos + 2 };
+    }
+    return (
+      parseCharacterEscape(pattern, pos + 1, unicode) ?? { value: pattern[pos + 1], pos: pos + 2 }
+    );
+  }
+  const value = unicode ? String.fromCodePoint(pattern.codePointAt(pos)!) : pattern[pos];
+  return { value, pos: pos + value.length };
+}
+
+/** Add the character or range that starts at `pos` to `chars`, return the position after it. */
+function parseClassCharacters(pattern: string, pos: number, unicode: boolean, chars: string[]): number {
+  const start = parseClassCharacter(pattern, pos, unicode);
+  const next = pattern.slice(start.pos, start.pos + 3);
+  // A class escape such as `\d` after the hyphen does not end a range
+  if (!/^-[^\]]/.test(next) || /^-\\[dDwWsSpP]/.test(next)) {
+    chars.push(start.value);
+    return start.pos;
+  }
+
+  const end = parseClassCharacter(pattern, start.pos + 1, unicode);
+  for (let cp = start.value.codePointAt(0)!; cp <= end.value.codePointAt(0)!; cp++) {
+    // Under `u` a lone surrogate is not a character of its own
+    if (!unicode || cp < 0xd800 || cp > 0xdfff) {
+      chars.push(String.fromCodePoint(cp));
+    }
+  }
+  return end.pos;
 }
 
 function parseCharClass(pattern: string, pos: number, unicode: boolean): { node: Node; pos: number } {
@@ -458,26 +546,24 @@ function parseCharClass(pattern: string, pos: number, unicode: boolean): { node:
         case "s":
           chars.push(...SPACE_CHARS);
           break;
+        case "D":
+          chars.push(...printableExcept(DIGIT_CHARS));
+          break;
+        case "W":
+          chars.push(...printableExcept(WORD_CHARS));
+          break;
+        case "S":
+          chars.push(...printableExcept(SPACE_CHARS));
+          break;
         default:
-          chars.push(ch);
+          pos = parseClassCharacters(pattern, pos - 1, unicode, chars);
+          continue;
       }
       pos++;
       continue;
     }
 
-    // Check for range
-    if (pos + 2 < pattern.length && pattern[pos + 1] === "-" && pattern[pos + 2] !== "]") {
-      const start = pattern.charCodeAt(pos);
-      const end = pattern.charCodeAt(pos + 2);
-      for (let c = start; c <= end; c++) {
-        chars.push(String.fromCharCode(c));
-      }
-      pos += 3;
-      continue;
-    }
-
-    chars.push(pattern[pos]);
-    pos++;
+    pos = parseClassCharacters(pattern, pos, unicode, chars);
   }
 
   pos++; // skip ']'
