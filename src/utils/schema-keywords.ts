@@ -88,6 +88,18 @@ export const SCHEMA_KEYWORDS = new Set([
   "deprecated",
 ]);
 
+/** Keywords whose value is a schema or an array of schemas */
+export const SUBSCHEMA_KEYWORDS = new Set([
+  "items", "prefixItems", "additionalItems", "unevaluatedItems", "contains",
+  "additionalProperties", "unevaluatedProperties", "propertyNames", "contentSchema",
+  "allOf", "anyOf", "oneOf", "not", "if", "then", "else",
+]);
+
+/** Keywords whose value maps names to schemas */
+export const SUBSCHEMA_MAP_KEYWORDS = new Set([
+  "$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "dependencies",
+]);
+
 /**
  * Check if a key is a JSON Schema keyword
  */

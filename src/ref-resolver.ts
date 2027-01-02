@@ -1,9 +1,11 @@
-import type { JsonSchema, JsonSchemaObject, GenerateContext } from "./types.js";
+import type { JsonSchema, JsonSchemaObject, GenerateContext, RootAnchors } from "./types.js";
 import { mergeRefSiblings } from "./merge.js";
 import { resolveFragment } from "./remote-resolver.js";
 import { type Gen, isPromiseLike } from "./coroutine.js";
+import { SUBSCHEMA_KEYWORDS, SUBSCHEMA_MAP_KEYWORDS } from "./utils/schema-keywords.js";
 
 function* callRefResolverGen(ref: string, ctx: GenerateContext): Gen<JsonSchema> {
+  ctx.anchors.onlyResource = false;
   const raw = ctx.refResolver!(ref);
   if (ctx.__sync && isPromiseLike(raw)) {
     // Swallow the rejection so it doesn't surface as an unhandled promise
@@ -97,7 +99,7 @@ export function* resolveRefGen(
     resolved = ctx.refRegistry.get("#") ?? {};
   } else {
     // Check registry first for non-fragment refs
-    resolved = ctx.refRegistry.get(ref);
+    resolved = ctx.refRegistry.get(ref) ?? resolveAnchor(schema, ctx.anchors);
 
     // If not in registry and we have a refResolver, try that
     if (resolved === undefined && ctx.refResolver) {
@@ -192,4 +194,55 @@ function scanDefs(
       }
     }
   }
+}
+
+function resolveAnchor(schema: JsonSchemaObject, anchors: RootAnchors): JsonSchema | undefined {
+  // Merging copies a $ref out of its resource, so an unknown $ref is safe only without other resources
+  if (!anchors.onlyResource && !anchors.refs.has(schema)) return undefined;
+  return anchors.targets.get(schema.$ref!);
+}
+
+// A draft-07 $id of the form "#name" is an anchor and does not start a resource
+function startsResource(schema: JsonSchemaObject): boolean {
+  return typeof schema.$id === "string" && !schema.$id.startsWith("#");
+}
+
+export function collectRootAnchors(root: JsonSchema): RootAnchors {
+  const anchors: RootAnchors = { targets: new Map(), refs: new Set(), onlyResource: true };
+  const seen = new Set<unknown>();
+  const schemas: unknown[] = [root];
+  const others: unknown[] = [];
+
+  for (const value of schemas) {
+    if (typeof value !== "object" || value === null || seen.has(value)) continue;
+    seen.add(value);
+
+    const schema = value as JsonSchemaObject;
+    if (schema !== root && startsResource(schema)) {
+      anchors.onlyResource = false;
+      continue;
+    }
+    if (typeof schema.$anchor === "string") anchors.targets.set(`#${schema.$anchor}`, schema);
+    if (schema.$ref) anchors.refs.add(schema);
+
+    for (const [keyword, child] of Object.entries(schema)) {
+      if (SUBSCHEMA_KEYWORDS.has(keyword)) {
+        for (const item of Array.isArray(child) ? child : [child]) schemas.push(item);
+      } else if (SUBSCHEMA_MAP_KEYWORDS.has(keyword) && typeof child === "object" && child !== null) {
+        for (const item of Object.values(child)) schemas.push(item);
+      } else {
+        others.push(child);
+      }
+    }
+  }
+
+  // JSON pointers reach schemas under any key, such as #/components/schemas/…
+  if (anchors.targets.size === 0) return anchors;
+  for (const value of others) {
+    if (typeof value !== "object" || value === null || seen.has(value)) continue;
+    seen.add(value);
+    if (startsResource(value as JsonSchemaObject)) anchors.onlyResource = false;
+    for (const child of Object.values(value)) others.push(child);
+  }
+  return anchors;
 }

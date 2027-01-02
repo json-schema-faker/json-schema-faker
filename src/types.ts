@@ -164,6 +164,14 @@ export interface GenerateOptions {
 
 export type GenerateSyncOptions = GenerateOptions;
 
+/** Internal: the $anchor targets of the root schema resource and the $refs that may use them */
+export interface RootAnchors {
+  targets: Map<string, JsonSchema>;
+  refs: Set<JsonSchemaObject>;
+  /** False once an embedded or fetched schema, which has its own anchors, is known */
+  onlyResource: boolean;
+}
+
 export interface GenerateContext {
   random: Random;
   maxDepth: number;
@@ -171,6 +179,7 @@ export interface GenerateContext {
   optionalsProbability: number;
   depth: number;
   refRegistry: Map<string, JsonSchema>;
+  anchors: RootAnchors;
   refStack: Set<string>;
   formatRegistry: Map<string, (random: Random) => string>;
   refResolver?: RefResolver;

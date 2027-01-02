@@ -1,7 +1,7 @@
 import type { JsonSchema, JsonSchemaObject, GenerateOptions, GenerateSyncOptions, GenerateContext, Random, RefResolver } from "./types.js";
 import { createRandom } from "./random.js";
 import { walk, walkSync } from "./schema-walker.js";
-import { buildRefRegistry, registerRootSchema } from "./ref-resolver.js";
+import { buildRefRegistry, registerRootSchema, collectRootAnchors } from "./ref-resolver.js";
 import { createFormatRegistry, registerFormatGlobal } from "./formats/index.js";
 import { createRemoteResolver, type RemoteResolverOptions } from "./remote-resolver.js";
 import { resolveJsonPathsInValue } from "./generators/jsonpath-resolver.js";
@@ -67,6 +67,7 @@ function buildContext(schema: JsonSchema, options?: GenerateOptions): BuiltConte
     optionalsProbability: normalizedOptions.optionalsProbability ?? 0.5,
     depth: 0,
     refRegistry,
+    anchors: collectRootAnchors(schema_),
     refStack: new Set(),
     formatRegistry,
     minItems: normalizedOptions.minItems,
