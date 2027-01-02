@@ -80,7 +80,7 @@ export function generateString(
     if (effectiveMinLength !== undefined && stringLength(result) < effectiveMinLength) {
       // Only pad if pattern can match non-empty strings
       if (patternCanMatchNonEmpty) {
-        return padString(result, effectiveMinLength, ctx);
+        return padStringMatchingPattern(result, effectiveMinLength, schema.pattern, ctx);
       }
       // Pattern only matches empty string, return as-is (may violate minLength)
     }
@@ -183,6 +183,27 @@ function padString(str: string, targetLength: number, ctx: GenerateContext): str
     str += ctx.random.pick([...DEFAULT_CHARS]);
   }
   return str;
+}
+
+function padStringMatchingPattern(
+  str: string,
+  targetLength: number,
+  pattern: string,
+  ctx: GenerateContext
+): string {
+  const padding = padString("", targetLength - stringLength(str), ctx);
+  const suffixed = str + padding;
+  const prefixed = padding + str;
+  try {
+    const regex = compilePattern(pattern);
+    if (!regex.test(suffixed) && regex.test(prefixed)) {
+      return prefixed;
+    }
+  } catch (err) {
+    // As in generateEnumConst, accept syntax from other regex dialects.
+    if (!(err instanceof SyntaxError)) throw err;
+  }
+  return suffixed;
 }
 
 function generateDateTimeWithRange(ctx: GenerateContext): string {
