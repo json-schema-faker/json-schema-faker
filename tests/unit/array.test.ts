@@ -119,6 +119,45 @@ describe("array generator", () => {
     await expect(generate({ type: "array", items: [true, false], minItems: 2 })).rejects.toThrow("missing items");
   });
 
+  test("Issue #899: contains respects prefixItems positions", async () => {
+    const schemas: JsonSchema[] = [
+      {
+        type: "array",
+        prefixItems: [{ type: "string" }, { type: "integer" }],
+        items: false,
+        contains: { type: "integer" },
+      },
+      {
+        type: "array",
+        prefixItems: [{ type: "string" }, { type: "integer" }],
+        contains: { const: 7 },
+        minItems: 3,
+      },
+      {
+        type: "array",
+        prefixItems: [{ type: "string" }, { type: "integer" }],
+        items: { type: "boolean" },
+        contains: { const: "must-have" },
+        uniqueItems: true,
+        minItems: 4,
+        maxItems: 8,
+      },
+      {
+        type: "array",
+        prefixItems: [{ type: "string" }, { type: "integer" }],
+        items: false,
+        allOf: [{ contains: { type: "integer" } }, { contains: { minimum: 100 } }],
+      },
+    ];
+    for (const schema of schemas) {
+      for (let seed = 1; seed <= 100; seed++) {
+        for (const value of [await generate(schema, { seed }), generateSync(schema, { seed })]) {
+          assertValid(schema, value);
+        }
+      }
+    }
+  });
+
   test("handles uniqueItems", async () => {
     const schema = {
       type: "array" as const,
