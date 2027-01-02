@@ -51,6 +51,7 @@ export function* generateCompositionGen(
 
   const siblings: JsonSchemaObject = {
     ...(allOf && { allOf }),
+    ...(not !== undefined && { not }),
     ...(ifSchema !== undefined && { if: ifSchema, then: thenSchema, else: elseSchema }),
   };
 
@@ -70,7 +71,8 @@ export function* generateCompositionGen(
       return rest;
     });
 
-    const merged = mergeSchemas([base, ...members]);
+    const baseWithNot = not !== undefined ? { ...base, not } : base;
+    const merged = mergeSchemas([baseWithNot, ...members]);
     if (conditionals.length === 0) {
       return yield walkCall(merged, ctx);
     }
@@ -186,10 +188,11 @@ export function* generateCompositionGen(
   }
 
   if (ifSchema !== undefined) {
-    return yield* generateConditionalGen(base, ifSchema, thenSchema, elseSchema, ctx);
+    const baseWithNot = not !== undefined ? { ...base, not } : base;
+    return yield* generateConditionalGen(baseWithNot, ifSchema, thenSchema, elseSchema, ctx);
   }
 
-  if (not) {
+  if (not !== undefined) {
     return yield* generateNotGen(base, not, ctx);
   }
 
@@ -234,53 +237,229 @@ function* resolveConditionalRefsGen(cond: Conditional, ctx: GenerateContext): Ge
   return resolved;
 }
 
+const NOT_ANNOTATION_KEYS = new Set([
+  "$schema",
+  "$id",
+  "$anchor",
+  "$defs",
+  "definitions",
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "examples",
+]);
+
+function nonAnnotationKeys(schema: JsonSchemaObject): string[] {
+  return Object.keys(schema).filter((key) => schema[key] !== undefined && !NOT_ANNOTATION_KEYS.has(key));
+}
+
+function jsonEquals(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, i) => jsonEquals(item, b[i]));
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  if (keysA.length !== Object.keys(objB).length) return false;
+  return keysA.every((key) => Object.prototype.hasOwnProperty.call(objB, key) && jsonEquals(objA[key], objB[key]));
+}
+
+function containsJsonValue(values: unknown[], value: unknown): boolean {
+  return values.some((item) => jsonEquals(item, value));
+}
+
+function matchesExcludedType(value: unknown, excluded: Set<string>): boolean {
+  if (value === null) return excluded.has("null");
+  if (Array.isArray(value)) return excluded.has("array");
+  if (typeof value === "number") {
+    return excluded.has("number") || (Number.isInteger(value) && excluded.has("integer"));
+  }
+  return excluded.has(typeof value);
+}
+
+function* collectNotSchemasGen(
+  schema: JsonSchema,
+  ctx: GenerateContext,
+  seen = new Set<string>()
+): Gen<JsonSchema[]> {
+  let resolved = schema;
+  while (typeof resolved === "object" && resolved !== null && resolved.$ref) {
+    if (seen.has(resolved.$ref)) return [resolved];
+    seen = new Set(seen);
+    seen.add(resolved.$ref);
+    try {
+      resolved = yield* resolveSchemaRefGen(resolved, ctx);
+    } catch {
+      return [resolved];
+    }
+  }
+  if (
+    typeof resolved === "object" &&
+    resolved !== null &&
+    Array.isArray(resolved.anyOf) &&
+    nonAnnotationKeys(resolved).length === 1
+  ) {
+    const flat: JsonSchema[] = [];
+    for (const branch of resolved.anyOf) {
+      flat.push(...(yield* collectNotSchemasGen(branch, ctx, seen)));
+    }
+    return flat;
+  }
+  return [resolved];
+}
+
 function* generateNotGen(
   base: JsonSchemaObject,
   not: JsonSchema,
   ctx: GenerateContext
 ): Gen<unknown> {
-  if (typeof not === "boolean") {
-    if (not === true) {
-      // not true = nothing is valid — shouldn't happen
-      throw new Error(`Cannot generate value for 'not: true' at ${ctx.path}`);
-    }
-    // not false = everything is valid
+  const forbidden = (yield* collectNotSchemasGen(not, ctx)).filter((item) => item !== false);
+  if (forbidden.includes(true)) {
+    throw new Error(`Cannot generate value for 'not: true' at ${ctx.path}`);
+  }
+  if (forbidden.length === 0) {
     return yield walkCall(base, ctx);
   }
 
-  // Simple type avoidance
-  if (not.type && !not.enum && !not.const) {
-    const excludedTypes = Array.isArray(not.type) ? [...not.type] : [not.type];
-    // Every integer is also a number
-    if (excludedTypes.includes("number")) excludedTypes.push("integer");
-    const allTypes = ["string", "number", "integer", "boolean", "null", "object", "array"];
-    const candidates = base.type === undefined ? allTypes : Array.isArray(base.type) ? base.type : [base.type];
-    const allowed = candidates.filter((t) => !excludedTypes.includes(t));
-
-    if (allowed.length > 0) {
-      const type = ctx.random.pick(allowed);
-      const merged = mergeSchemas([base, { type }]);
-      return yield walkCall(merged, ctx);
+  const allTypes = ["string", "number", "integer", "boolean", "null", "object", "array"];
+  const pureExcludedTypes = new Set<string>();
+  const allExcludedTypes = new Set<string>();
+  const addTypes = (set: Set<string>, type: string | string[]) => {
+    for (const t of Array.isArray(type) ? type : [type]) {
+      set.add(t);
+      if (t === "number") set.add("integer");
     }
-    // With other keywords in `not`, a value of an excluded type can still fail them
-    if (Object.keys(not).every((key) => key === "type")) {
-      throw new Error(`Cannot generate value for 'not: { type: ${JSON.stringify(not.type)} }' with type ${JSON.stringify(base.type)} at ${ctx.path}`);
-    }
-  }
+  };
 
-  // Enum exclusion: if not has enum, generate base and hope it doesn't match
-  // For const exclusion, generate and retry
-  if (not.const !== undefined || not.enum !== undefined) {
-    const excluded = not.enum ?? [not.const];
-    const excludedSet = new Set(excluded.map((v) => JSON.stringify(v)));
-    for (let i = 0; i < 20; i++) {
-      const value = yield walkCall(base, ctx);
-      if (!excludedSet.has(JSON.stringify(value))) {
-        return value;
+  // Only hard-exclude values that are certain to match a `not` subschema;
+  // values from subschemas with extra keywords are avoided on a best-effort retry.
+  const certainExcludedValues: unknown[] = [];
+  const retryExcludedValues: unknown[] = [];
+  for (const item of forbidden) {
+    if (typeof item !== "object" || item === null) continue;
+    const keys = nonAnnotationKeys(item);
+    const hasConst = item.const !== undefined;
+    const hasEnum = Array.isArray(item.enum);
+
+    if (item.type !== undefined && !hasConst && !hasEnum) {
+      addTypes(allExcludedTypes, item.type);
+      if (keys.length === 1 && keys[0] === "type") {
+        addTypes(pureExcludedTypes, item.type);
+      }
+      continue;
+    }
+
+    if (hasConst || hasEnum) {
+      let candidates: unknown[];
+      if (hasConst && hasEnum) {
+        candidates = containsJsonValue(item.enum!, item.const) ? [item.const] : [];
+      } else if (hasConst) {
+        candidates = [item.const];
+      } else {
+        candidates = item.enum!;
+      }
+
+      if (item.type !== undefined) {
+        const itemTypes = new Set<string>();
+        addTypes(itemTypes, item.type);
+        candidates = candidates.filter((v) => matchesExcludedType(v, itemTypes));
+      }
+
+      if (candidates.length === 0) continue;
+
+      if (keys.every((key) => key === "const" || key === "enum" || key === "type")) {
+        certainExcludedValues.push(...candidates);
+      } else {
+        retryExcludedValues.push(...candidates);
       }
     }
   }
 
+  let effectiveBase = base;
+
+  if (pureExcludedTypes.size > 0) {
+    if (effectiveBase.const !== undefined && matchesExcludedType(effectiveBase.const, pureExcludedTypes)) {
+      throw new Error(
+        `Cannot generate value for 'not' excluding const ${JSON.stringify(effectiveBase.const)} at ${ctx.path}`
+      );
+    }
+    if (effectiveBase.enum !== undefined) {
+      const remaining = effectiveBase.enum.filter((v) => !matchesExcludedType(v, pureExcludedTypes));
+      if (remaining.length === 0) {
+        throw new Error(`Cannot generate value for 'not' excluding all enum values at ${ctx.path}`);
+      }
+      effectiveBase = { ...effectiveBase, enum: remaining };
+    }
+  }
+
+  if (allExcludedTypes.size > 0 && effectiveBase.const === undefined && effectiveBase.enum === undefined) {
+    const candidates =
+      effectiveBase.type === undefined
+        ? allTypes
+        : Array.isArray(effectiveBase.type)
+          ? effectiveBase.type
+          : [effectiveBase.type];
+    const preferredAllowed = candidates.filter((t) => !allExcludedTypes.has(t));
+    const strictlyAllowed = candidates.filter((t) => !pureExcludedTypes.has(t));
+
+    if (strictlyAllowed.length === 0) {
+      const forbiddenTypes = [...pureExcludedTypes];
+      throw new Error(
+        `Cannot generate value for 'not: { type: ${JSON.stringify(
+          forbiddenTypes.length === 1 ? forbiddenTypes[0] : forbiddenTypes
+        )} }' with type ${JSON.stringify(effectiveBase.type)} at ${ctx.path}`
+      );
+    }
+
+    const allowed = preferredAllowed.length > 0 ? preferredAllowed : strictlyAllowed;
+    if (allowed.length < candidates.length || effectiveBase.type === undefined) {
+      const hasValueExclusions = certainExcludedValues.length > 0 || retryExcludedValues.length > 0;
+      const narrowedType =
+        hasValueExclusions && allowed.length > 1 ? allowed : ctx.random.pick(allowed);
+      effectiveBase = mergeSchemas([effectiveBase, { type: narrowedType }]);
+    }
+  }
+
+  if (certainExcludedValues.length > 0) {
+    if (effectiveBase.const !== undefined && containsJsonValue(certainExcludedValues, effectiveBase.const)) {
+      throw new Error(
+        `Cannot generate value for 'not' excluding const ${JSON.stringify(effectiveBase.const)} at ${ctx.path}`
+      );
+    }
+    if (effectiveBase.enum !== undefined) {
+      const remaining = effectiveBase.enum.filter((v) => !containsJsonValue(certainExcludedValues, v));
+      if (remaining.length === 0) {
+        throw new Error(`Cannot generate value for 'not' excluding all enum values at ${ctx.path}`);
+      }
+      effectiveBase = { ...effectiveBase, enum: remaining };
+    }
+  }
+
+  const avoidValues =
+    effectiveBase.const === undefined && effectiveBase.enum === undefined
+      ? [...certainExcludedValues, ...retryExcludedValues]
+      : retryExcludedValues;
+
+  if (avoidValues.length > 0) {
+    let lastValue: unknown;
+    for (let i = 0; i < 20; i++) {
+      lastValue = yield walkCall(effectiveBase, ctx);
+      if (!containsJsonValue(avoidValues, lastValue)) {
+        return lastValue;
+      }
+    }
+    return lastValue;
+  }
+
   // Fallback: generate from base
-  return yield walkCall(base, ctx);
+  return yield walkCall(effectiveBase, ctx);
 }
