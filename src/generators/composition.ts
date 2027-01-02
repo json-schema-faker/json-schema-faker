@@ -4,22 +4,67 @@ import { mergeSchemas } from "../merge.js";
 import { resolveRefGen } from "../ref-resolver.js";
 import { type Conditional, conditionalBranches } from "./conditional.js";
 
+function refWalkContext(ctx: GenerateContext): GenerateContext {
+  const path = ctx.path === "/" ? "/$ref" : `${ctx.path}/$ref`;
+  return {
+    ...ctx,
+    depth: ctx.depth + 1,
+    path,
+    refDepthReached: ctx.refDepthReached,
+  };
+}
+
 function* resolveSchemaRefGen(schema: JsonSchema, ctx: GenerateContext): Gen<JsonSchema> {
   if (typeof schema === "boolean" || !schema.$ref) return schema;
   const resolved = yield* resolveRefGen(schema, ctx);
   return resolved.schema;
 }
 
-function* resolveAllOfRefsGen(allOf: JsonSchema[], ctx: GenerateContext): Gen<JsonSchemaObject[]> {
-  const resolved: JsonSchemaObject[] = [];
+function* resolveAllOfRefsGen(
+  allOf: JsonSchema[],
+  ctx: GenerateContext
+): Gen<{ members: JsonSchemaObject[]; ctx: GenerateContext; cutoff: boolean }> {
+  const members: JsonSchemaObject[] = [];
+  let refStack = ctx.refStack;
+  let refDepth = ctx.refDepth;
+  let refDepthReached = ctx.refDepthReached;
+  let followedRef = false;
+
   for (const item of allOf) {
-    const member = yield* resolveSchemaRefGen(item, ctx);
+    let member: JsonSchema = item;
+    if (typeof item === "object" && item !== null && item.$ref) {
+      const resolved = yield* resolveRefGen(item, ctx);
+      if (resolved.ctx.refDepth === ctx.refDepth && ctx.refStack.has(item.$ref)) {
+        return { members, ctx, cutoff: true };
+      }
+      member = resolved.schema;
+      followedRef = true;
+      refStack = new Set([...refStack, ...resolved.ctx.refStack]);
+      refDepth = Math.max(refDepth, resolved.ctx.refDepth);
+      if (resolved.ctx.refDepthReached) refDepthReached = true;
+    }
     if (member === false) {
       throw new Error(`Cannot generate value for 'false' schema at ${ctx.path}`);
     }
-    if (member !== true) resolved.push(member);
+    if (member !== true) members.push(member);
   }
-  return resolved;
+
+  return {
+    members,
+    ctx: followedRef ? refWalkContext({ ...ctx, refStack, refDepth, refDepthReached }) : ctx,
+    cutoff: false,
+  };
+}
+
+function* resolveOneOfRefGen(
+  branchObj: JsonSchemaObject,
+  ctx: GenerateContext
+): Gen<{ schema: JsonSchemaObject; ctx: GenerateContext; cutoff: boolean }> {
+  if (!branchObj.$ref) return { schema: branchObj, ctx, cutoff: false };
+  const resolved = yield* resolveRefGen(branchObj, ctx);
+  const cutoff = resolved.ctx.refDepth === ctx.refDepth && ctx.refStack.has(branchObj.$ref);
+  const schema = typeof resolved.schema === "object" && resolved.schema !== null ? resolved.schema : {};
+  return { schema, ctx: cutoff ? ctx : refWalkContext(resolved.ctx), cutoff };
 }
 
 function possibleBranches(branches: JsonSchema[], ctx: GenerateContext): JsonSchema[] {
@@ -55,7 +100,10 @@ export function* generateCompositionGen(
   };
 
   if (allOf && !anyOf && !oneOf) {
-    const resolvedRefs = yield* resolveAllOfRefsGen(allOf, ctx);
+    const resolvedAllOf = yield* resolveAllOfRefsGen(allOf, ctx);
+    if (resolvedAllOf.cutoff) return null;
+    const resolvedRefs = resolvedAllOf.members;
+    const allOfCtx = resolvedAllOf.ctx;
 
     // mergeSchemas has no way to combine several if/then/else, so set them
     // aside and apply each one to the merged schema in turn
@@ -72,12 +120,12 @@ export function* generateCompositionGen(
 
     const merged = mergeSchemas([base, ...members]);
     if (conditionals.length === 0) {
-      return yield walkCall(merged, ctx);
+      return yield walkCall(merged, allOfCtx);
     }
 
     const resolvedConditionals: Conditional[] = [];
     for (const cond of conditionals) {
-      resolvedConditionals.push(yield* resolveConditionalRefsGen(cond, ctx));
+      resolvedConditionals.push(yield* resolveConditionalRefsGen(cond, allOfCtx));
     }
 
     // Try the seeded picks first, then each conditional's other branch, as
@@ -85,17 +133,17 @@ export function* generateCompositionGen(
     for (const choice of [0, 1]) {
       let candidate = merged;
       for (const cond of resolvedConditionals) {
-        const branches = conditionalBranches(candidate, cond, ctx.random);
+        const branches = conditionalBranches(candidate, cond, allOfCtx.random);
         const branch = branches[choice] ?? branches[0];
         if (branch) candidate = branch;
       }
       try {
-        return yield walkCall(candidate, ctx);
+        return yield walkCall(candidate, allOfCtx);
       } catch {
         // Try the other branches
       }
     }
-    return yield walkCall(merged, ctx);
+    return yield walkCall(merged, allOfCtx);
   }
 
   if (oneOf) {
@@ -108,11 +156,14 @@ export function* generateCompositionGen(
 
     for (const branch of branches) {
       let branchObj = typeof branch === "object" && branch !== null ? branch : {};
+      let branchCtx = ctx;
 
       // Resolve $ref if present to get the actual schema with required properties
       if (branchObj.$ref) {
-        const resolved = yield* resolveRefGen(branchObj, ctx);
-        branchObj = resolved.schema as JsonSchemaObject;
+        const resolved = yield* resolveOneOfRefGen(branchObj, ctx);
+        if (resolved.cutoff) continue;
+        branchObj = resolved.schema;
+        branchCtx = resolved.ctx;
       }
 
       const branchRequired = branchObj.required ?? [];
@@ -130,7 +181,7 @@ export function* generateCompositionGen(
 
       // Create context with optionalsProbability: 0 to only generate required properties
       const oneOfCtx: GenerateContext = {
-        ...ctx,
+        ...branchCtx,
         optionalsProbability: 0,
         alwaysFakeOptionals: false,
       };
@@ -144,11 +195,14 @@ export function* generateCompositionGen(
     // If all fail, try the first one anyway
     const picked = possible[0];
     let pickedObj = typeof picked === "object" && picked !== null ? picked : {};
+    let pickedCtx = ctx;
 
     // Resolve $ref if present to get the actual schema with required properties
     if (pickedObj.$ref) {
-      const resolved = yield* resolveRefGen(pickedObj, ctx);
-      pickedObj = resolved.schema as JsonSchemaObject;
+      const resolved = yield* resolveOneOfRefGen(pickedObj, ctx);
+      if (resolved.cutoff) return null;
+      pickedObj = resolved.schema;
+      pickedCtx = resolved.ctx;
     }
 
     const pickedRequired = pickedObj.required ?? [];
@@ -159,7 +213,7 @@ export function* generateCompositionGen(
     };
     const merged = mergeBranch(baseWithPickedRequired, pickedObj, others);
     const oneOfCtx: GenerateContext = {
-      ...ctx,
+      ...pickedCtx,
       optionalsProbability: 0,
       alwaysFakeOptionals: false,
     };
