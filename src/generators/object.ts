@@ -585,11 +585,26 @@ export function* generateObjectGen(
     if (typeof keySchema === "object" && keySchema !== null) {
       let attempts = 0;
       const maxAttempts = 1000;
+      const isTaken = (key: string) =>
+        key in target || key in inferredProperties || forbiddenKeys.has(key) || excluded.has(key);
+      const paddable = collectPaddableConstraints(keySchema);
+      const canPad = paddable !== null && paddable.patterns.length > 0;
+      const isValidPadded = (candidate: string) => {
+        const length = [...candidate].length;
+        return (
+          length >= paddable!.minLength &&
+          length <= paddable!.maxLength &&
+          paddable!.patterns.every((regex) => regex.test(candidate))
+        );
+      };
       while (Object.keys(target).length < count && attempts < maxAttempts) {
         attempts++;
-        const key = String(yield walkCall({ allOf: [{ type: "string" }, keySchema] }, childCtx));
+        const generated = String(yield walkCall({ allOf: [{ type: "string" }, keySchema] }, childCtx));
+        const key = canPad && isTaken(generated)
+          ? padTakenKey(generated, ctx, isValidPadded, isTaken)
+          : generated;
         // Defined properties were already backfilled above, or are impossible
-        if (key in target || key in inferredProperties || forbiddenKeys.has(key) || excluded.has(key)) continue;
+        if (key === null || isTaken(key)) continue;
         const matchingPatterns = matchingPatternSchemas(key, schema);
         const valueSchema = matchingPatterns.length > 0 ? mergeSchemas(matchingPatterns) : genSchema;
         if (isImpossibleSchema(valueSchema)) continue;
@@ -811,6 +826,70 @@ function randomKeyPadding(ctx: GenerateContext): string {
   return out;
 }
 
+const PADDABLE_PROPERTY_NAME_KEYWORDS = new Set([
+  "type",
+  "pattern",
+  "minLength",
+  "maxLength",
+  "allOf",
+]);
+
+function collectPaddableConstraints(
+  schema: JsonSchema,
+  patterns: RegExp[] = [],
+  bounds: { minLength: number; maxLength: number } = { minLength: 0, maxLength: Infinity },
+): { patterns: RegExp[]; minLength: number; maxLength: number } | null {
+  if (typeof schema !== "object" || schema === null) {
+    return null;
+  }
+  for (const key of Object.keys(schema)) {
+    if (!PADDABLE_PROPERTY_NAME_KEYWORDS.has(key)) {
+      return null;
+    }
+  }
+  if (schema.type !== undefined) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!types.includes("string")) return null;
+  }
+  if (schema.pattern !== undefined) {
+    try {
+      patterns.push(compilePattern(schema.pattern));
+    } catch {
+      return null;
+    }
+  }
+  if (schema.minLength !== undefined) {
+    bounds.minLength = Math.max(bounds.minLength, schema.minLength);
+  }
+  if (schema.maxLength !== undefined) {
+    bounds.maxLength = Math.min(bounds.maxLength, schema.maxLength);
+  }
+  if (schema.allOf !== undefined) {
+    for (const sub of schema.allOf) {
+      if (!collectPaddableConstraints(sub, patterns, bounds)) return null;
+    }
+  }
+  return { patterns, minLength: bounds.minLength, maxLength: bounds.maxLength };
+}
+
+function padTakenKey(
+  key: string,
+  ctx: GenerateContext,
+  isValid: (candidate: string) => boolean,
+  isTaken: (candidate: string) => boolean
+): string | null {
+  const pad = randomKeyPadding(ctx);
+  const suffixed = key + pad;
+  if (isValid(suffixed) && !isTaken(suffixed)) {
+    return suffixed;
+  }
+  const prefixed = pad + key;
+  if (isValid(prefixed) && !isTaken(prefixed)) {
+    return prefixed;
+  }
+  return null;
+}
+
 function generateKeyMatchingPattern(
   pattern: string,
   regex: RegExp,
@@ -825,17 +904,7 @@ function generateKeyMatchingPattern(
     return key;
   }
 
-  const pad = randomKeyPadding(ctx);
-  const suffixed = key + pad;
-  if (regex.test(suffixed) && !isTaken(suffixed)) {
-    return suffixed;
-  }
-  const prefixed = pad + key;
-  if (regex.test(prefixed) && !isTaken(prefixed)) {
-    return prefixed;
-  }
-
-  return null;
+  return padTakenKey(key, ctx, (candidate) => regex.test(candidate), isTaken);
 }
 
 function pruneObjectProperties(obj: unknown, propertiesToPrune: string[]): void {
