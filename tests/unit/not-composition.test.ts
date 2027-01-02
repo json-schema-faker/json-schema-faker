@@ -84,6 +84,42 @@ describe("Issue #897 - not survives composition", () => {
     });
   });
 
+  test("does not throw when not has const/enum with extra keywords or mismatched type", async () => {
+    await check({ enum: ["a"], not: { const: "a", minLength: 3 } }, "a");
+    await check({ enum: ["a", "b"], not: { type: "integer", enum: ["a", "b"] } });
+    await check({ const: "a", not: { const: "a", minLength: 3 } }, "a");
+    await check({ enum: ["a", "b"], not: { const: "a", enum: ["b"] } });
+    await check(
+      {
+        enum: ["a", "b"],
+        allOf: [{ not: { const: "b" } }, { not: { const: "a", minLength: 3 } }],
+      },
+      "a"
+    );
+    await check({ enum: ["aaaa", "b"], not: { const: "aaaa", minLength: 3 } }, "b");
+  });
+
+  test("excludes values only when certain to match not with type and annotations", async () => {
+    await check({ enum: [1, "a"], not: { type: "integer", enum: [1, "a"] } }, "a");
+    await check(
+      {
+        enum: ["a", "b"],
+        not: { type: "string", const: "a", title: "disallow a" },
+      },
+      "b"
+    );
+    await check({ enum: ["a", "b"], not: { const: "a", enum: ["a", "b"] } }, "b");
+    await check({ enum: ["a", 1], not: { type: "string", title: "no strings" } }, 1);
+    await check(
+      {
+        type: "string",
+        enum: ["", "ok"],
+        not: { type: "string", const: "" },
+      },
+      "ok"
+    );
+  });
+
   test("preserves sibling not alongside allOf, anyOf, oneOf, and if/then/else", async () => {
     await check(
       {
