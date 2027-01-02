@@ -56,6 +56,22 @@ describe("string pattern generator", () => {
   ])("keeps %s when padding to minLength %p", async (pattern, minLength) => {
     await assertValidMultipleSeeds({ type: "string", pattern, minLength }, 100, generate);
   });
+
+  test.each([
+    ["(?i)[a-z]{2}", 5],
+    ["(?P<y>[0-9]{4})", 6],
+  ])("pads %s to minLength %p when JavaScript can't compile it", async (pattern, minLength) => {
+    const schema = {
+      type: "object",
+      required: ["id", "code"],
+      properties: { id: { type: "integer" }, code: { type: "string", pattern, minLength } },
+    };
+    for (let seed = 0; seed < 100; seed++) {
+      const value = await generate(schema, { seed }) as { id: number; code: string };
+      expect(Number.isInteger(value.id)).toBe(true);
+      expect(value.code.length).toBeGreaterThanOrEqual(minLength);
+    }
+  });
 });
 
 describe("string format generator", () => {
