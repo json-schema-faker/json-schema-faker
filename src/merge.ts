@@ -88,6 +88,25 @@ export function collectSchemaDependencies(
   return dependencies;
 }
 
+function flattenNotBranches(schema: JsonSchema): JsonSchema[] {
+  if (
+    typeof schema === "object" &&
+    schema !== null &&
+    Array.isArray(schema.anyOf) &&
+    Object.keys(schema).length === 1
+  ) {
+    return schema.anyOf;
+  }
+  return [schema];
+}
+
+function mergeNot(previous: JsonSchema | undefined, next: JsonSchema): JsonSchema {
+  if (previous === undefined || previous === false) return next;
+  if (previous === true || next === true) return true;
+  if (next === false) return previous;
+  return { anyOf: [...flattenNotBranches(previous), ...flattenNotBranches(next)] };
+}
+
 function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject): void {
   const source = tupleToPrefixItems(input);
 
@@ -241,6 +260,9 @@ function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject):
   // Composition keywords - keep them for later processing
   if (source.allOf) {
     target.allOf = [...(target.allOf ?? []), ...source.allOf];
+  }
+  if (source.not !== undefined) {
+    target.not = mergeNot(target.not, source.not);
   }
   // A second anyOf or oneOf has to hold too, so it moves into allOf
   for (const key of ["anyOf", "oneOf"] as const) {
