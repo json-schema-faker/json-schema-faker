@@ -1,8 +1,11 @@
 import type { Random } from "../types.js";
 
+/** Characters of a class: listed one by one, or as a range that is never expanded. */
+type CharSet = readonly string[] | { start: number; end: number };
+
 type Node =
   | { type: "literal"; value: string }
-  | { type: "charClass"; chars: string[]; negated: boolean }
+  | { type: "charClass"; sets: CharSet[]; negated: boolean }
   | { type: "dot" }
   | { type: "sequence"; nodes: Node[] }
   | { type: "alternation"; branches: Node[] }
@@ -178,16 +181,37 @@ function parseCharacterEscape(
   return null;
 }
 
+/** Length as JSON Schema counts it: in characters, so an emoji counts once. */
+export function stringLength(value: string): number {
+  return [...value].length;
+}
+
 interface LengthRange {
   min: number;
   max: number;
 }
 
+/** Generates strings for one pattern. Callers that pass `length` must check the result. */
+export type PatternGenerator = (random: Random, length?: LengthRange) => string;
+
 /**
- * Generate a string for the pattern. With `length`, repetitions are chosen to
- * reach that range where the pattern allows it; callers must check the result.
+ * Create a generator that parses the pattern once, on first use, however often
+ * it is called. With `length`, repetitions are chosen to reach that range where
+ * the pattern allows it.
  */
-export function generateFromRegex(pattern: string, random: Random, length?: LengthRange): string {
+export function createPatternGenerator(pattern: string): PatternGenerator {
+  let ast: Node | undefined;
+  return (random, length) => {
+    ast ??= parsePattern(pattern);
+    return length ? generateWithin(ast, random, length) : generate(ast, random);
+  };
+}
+
+export function generateFromRegex(pattern: string, random: Random): string {
+  return createPatternGenerator(pattern)(random);
+}
+
+function parsePattern(pattern: string): Node {
   // Interpret `\p{...}` only when the whole pattern compiles with `u`, the
   // same condition compilePattern() uses, so generation and matching always
   // follow the same rules. Patterns that fall back to no flags (e.g. `\-`)
@@ -199,8 +223,7 @@ export function generateFromRegex(pattern: string, random: Random, length?: Leng
   } catch {
     unicode = false;
   }
-  const ast = parse(pattern, 0, unicode);
-  return length ? generateWithin(ast.node, random, length) : generate(ast.node, random);
+  return parse(pattern, 0, unicode).node;
 }
 
 function generate(node: Node, random: Random): string {
@@ -232,8 +255,10 @@ function multiply(count: number, length: number): number {
 
 function lengthRange(node: Node): LengthRange {
   switch (node.type) {
-    case "literal":
-      return { min: node.value.length, max: node.value.length };
+    case "literal": {
+      const length = stringLength(node.value);
+      return { min: length, max: length };
+    }
     case "dot":
     case "charClass":
       return { min: 1, max: 1 };
@@ -260,13 +285,16 @@ function generateWithin(node: Node, random: Random, length: LengthRange): string
       const ranges = node.nodes.map(lengthRange);
       let restMin = ranges.reduce((sum, range) => sum + range.min, 0);
       let result = "";
+      let done = 0;
       node.nodes.forEach((child, i) => {
         restMin -= ranges[i].min;
         const restMax = ranges.slice(i + 1).reduce((sum, range) => sum + range.max, 0);
-        result += generateWithin(child, random, {
-          min: length.min - result.length - restMax,
-          max: length.max - result.length - restMin,
+        const part = generateWithin(child, random, {
+          min: length.min - done - restMax,
+          max: length.max - done - restMin,
         });
+        result += part;
+        done += stringLength(part);
       });
       return result;
     }
@@ -285,11 +313,14 @@ function generateWithin(node: Node, random: Random, length: LengthRange): string
       const hi = Math.max(lo, Math.min(node.max, allowed, Math.max(node.usualMax, lo + 5)));
       const count = random.int(lo, hi);
       let result = "";
+      let done = 0;
       for (let rest = count - 1; rest >= 0; rest--) {
-        result += generateWithin(node.node, random, {
-          min: length.min - result.length - multiply(rest, inner.max),
-          max: length.max - result.length - multiply(rest, inner.min),
+        const part = generateWithin(node.node, random, {
+          min: length.min - done - multiply(rest, inner.max),
+          max: length.max - done - multiply(rest, inner.min),
         });
+        result += part;
+        done += stringLength(part);
       }
       return result;
     }
@@ -300,12 +331,30 @@ function generateWithin(node: Node, random: Random, length: LengthRange): string
   }
 }
 
-function generateCharClass(node: { chars: string[]; negated: boolean }, random: Random): string {
-  if (!node.negated) {
-    return random.pick(node.chars);
+function setSize(set: CharSet): number {
+  return "start" in set ? set.end - set.start + 1 : set.length;
+}
+
+function setHas(set: CharSet, char: string): boolean {
+  if ("start" in set) {
+    const cp = char.codePointAt(0)!;
+    return cp >= set.start && cp <= set.end;
   }
-  const excluded = new Set(node.chars);
-  const allowed = [...PRINTABLE].filter((c) => !excluded.has(c));
+  return set.includes(char);
+}
+
+function generateCharClass(node: { sets: CharSet[]; negated: boolean }, random: Random): string {
+  if (!node.negated) {
+    let index = random.int(0, node.sets.reduce((sum, set) => sum + setSize(set), 0) - 1);
+    for (const set of node.sets) {
+      if (index < setSize(set)) {
+        return "start" in set ? String.fromCodePoint(set.start + index) : set[index];
+      }
+      index -= setSize(set);
+    }
+    return "";
+  }
+  const allowed = [...PRINTABLE].filter((c) => !node.sets.some((set) => setHas(set, c)));
   return allowed.length > 0 ? random.pick(allowed) : "a";
 }
 
@@ -421,17 +470,17 @@ function parseEscape(pattern: string, pos: number, unicode: boolean): { node: No
 
   switch (ch) {
     case "d":
-      return { node: { type: "charClass", chars: [...DIGIT_CHARS], negated: false }, pos };
+      return { node: { type: "charClass", sets: [[...DIGIT_CHARS]], negated: false }, pos };
     case "D":
-      return { node: { type: "charClass", chars: [...DIGIT_CHARS], negated: true }, pos };
+      return { node: { type: "charClass", sets: [[...DIGIT_CHARS]], negated: true }, pos };
     case "w":
-      return { node: { type: "charClass", chars: [...WORD_CHARS], negated: false }, pos };
+      return { node: { type: "charClass", sets: [[...WORD_CHARS]], negated: false }, pos };
     case "W":
-      return { node: { type: "charClass", chars: [...WORD_CHARS], negated: true }, pos };
+      return { node: { type: "charClass", sets: [[...WORD_CHARS]], negated: true }, pos };
     case "s":
-      return { node: { type: "charClass", chars: [...SPACE_CHARS], negated: false }, pos };
+      return { node: { type: "charClass", sets: [[...SPACE_CHARS]], negated: false }, pos };
     case "S":
-      return { node: { type: "charClass", chars: [...SPACE_CHARS], negated: true }, pos };
+      return { node: { type: "charClass", sets: [[...SPACE_CHARS]], negated: true }, pos };
     case "b":
     case "B":
       return { node: { type: "anchor" }, pos };
@@ -454,7 +503,7 @@ function parseEscape(pattern: string, pos: number, unicode: boolean): { node: No
           // For `\P{...}` emit the complement directly: negating the positive
           // set over PRINTABLE would wrongly produce matching characters
           // whenever the property covers ASCII (e.g. `\P{ASCII}` -> "a").
-          chars: ch === "p" ? entry.positive : entry.complement,
+          sets: [ch === "p" ? entry.positive : entry.complement],
           negated: false,
         },
         pos: parsed.pos,
@@ -491,23 +540,27 @@ function parseClassCharacter(
   return { value, pos: pos + value.length };
 }
 
-/** Add the character or range that starts at `pos` to `chars`, return the position after it. */
-function parseClassCharacters(pattern: string, pos: number, unicode: boolean, chars: string[]): number {
+/** Add the character or range that starts at `pos` to `sets`, return the position after it. */
+function parseClassCharacters(pattern: string, pos: number, unicode: boolean, sets: CharSet[]): number {
   const start = parseClassCharacter(pattern, pos, unicode);
   const next = pattern.slice(start.pos, start.pos + 3);
   // A class escape such as `\d` after the hyphen does not end a range
   if (!/^-[^\]]/.test(next) || /^-\\[dDwWsSpP]/.test(next)) {
-    chars.push(start.value);
+    sets.push([start.value]);
     return start.pos;
   }
 
   const end = parseClassCharacter(pattern, start.pos + 1, unicode);
-  for (let cp = start.value.codePointAt(0)!; cp <= end.value.codePointAt(0)!; cp++) {
-    // Under `u` a lone surrogate is not a character of its own
-    if (!unicode || cp < 0xd800 || cp > 0xdfff) {
-      chars.push(String.fromCodePoint(cp));
-    }
-  }
+  const first = start.value.codePointAt(0)!;
+  const last = end.value.codePointAt(0)!;
+  // Under `u` a lone surrogate is not a character of its own
+  const ranges = unicode
+    ? [
+        { start: first, end: Math.min(last, 0xd7ff) },
+        { start: Math.max(first, 0xe000), end: last },
+      ]
+    : [{ start: first, end: last }];
+  sets.push(...ranges.filter((range) => range.start <= range.end));
   return end.pos;
 }
 
@@ -519,7 +572,7 @@ function parseCharClass(pattern: string, pos: number, unicode: boolean): { node:
     pos++;
   }
 
-  const chars: string[] = [];
+  const sets: CharSet[] = [];
 
   while (pos < pattern.length && pattern[pos] !== "]") {
     if (pattern[pos] === "\\" && pos + 1 < pattern.length) {
@@ -530,7 +583,7 @@ function parseCharClass(pattern: string, pos: number, unicode: boolean): { node:
         if (parsed) {
           const entry = unicodePropertyChars(parsed.spec);
           if (unicode) {
-            chars.push(...(ch === "p" ? entry.positive : entry.complement));
+            sets.push(ch === "p" ? entry.positive : entry.complement);
             pos = parsed.pos;
             continue;
           }
@@ -538,36 +591,36 @@ function parseCharClass(pattern: string, pos: number, unicode: boolean): { node:
       }
       switch (ch) {
         case "d":
-          chars.push(...DIGIT_CHARS);
+          sets.push([...DIGIT_CHARS]);
           break;
         case "w":
-          chars.push(...WORD_CHARS);
+          sets.push([...WORD_CHARS]);
           break;
         case "s":
-          chars.push(...SPACE_CHARS);
+          sets.push([...SPACE_CHARS]);
           break;
         case "D":
-          chars.push(...printableExcept(DIGIT_CHARS));
+          sets.push(printableExcept(DIGIT_CHARS));
           break;
         case "W":
-          chars.push(...printableExcept(WORD_CHARS));
+          sets.push(printableExcept(WORD_CHARS));
           break;
         case "S":
-          chars.push(...printableExcept(SPACE_CHARS));
+          sets.push(printableExcept(SPACE_CHARS));
           break;
         default:
-          pos = parseClassCharacters(pattern, pos - 1, unicode, chars);
+          pos = parseClassCharacters(pattern, pos - 1, unicode, sets);
           continue;
       }
       pos++;
       continue;
     }
 
-    pos = parseClassCharacters(pattern, pos, unicode, chars);
+    pos = parseClassCharacters(pattern, pos, unicode, sets);
   }
 
   pos++; // skip ']'
-  return { node: { type: "charClass", chars, negated }, pos };
+  return { node: { type: "charClass", sets, negated }, pos };
 }
 
 function tryQuantifier(

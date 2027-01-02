@@ -1,6 +1,6 @@
 import type { JsonSchemaObject, GenerateContext } from "../types.js";
 import { patternsOf } from "../merge.js";
-import { compilePattern, generateFromRegex } from "../pattern/regex-gen.js";
+import { compilePattern, createPatternGenerator, stringLength } from "../pattern/regex-gen.js";
 
 const DEFAULT_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -47,18 +47,21 @@ export function generateString(
     if (patterns.length > 1) {
       return generateMatchingAll(patterns, ctx, effectiveMinLength ?? 0, effectiveMaxLength ?? Infinity);
     }
-    const isWithinLength = (value: string) =>
-      value.length >= (effectiveMinLength ?? 0) && value.length <= (effectiveMaxLength ?? Infinity);
+    const isWithinLength = (value: string) => {
+      const length = stringLength(value);
+      return length >= (effectiveMinLength ?? 0) && length <= (effectiveMaxLength ?? Infinity);
+    };
+    const generateMatch = createPatternGenerator(schema.pattern);
     const maxAttempts = 50;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const result = generateFromRegex(schema.pattern, ctx.random);
+      const result = generateMatch(ctx.random);
       if (isWithinLength(result)) {
         return result;
       }
     }
     // Then choose the repetitions of the pattern to fit the length constraints
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const result = generateFromRegex(schema.pattern, ctx.random, {
+      const result = generateMatch(ctx.random, {
         min: effectiveMinLength ?? 0,
         max: effectiveMaxLength ?? Infinity,
       });
@@ -69,20 +72,20 @@ export function generateString(
     // Fallback: after max attempts, try to generate valid output
     // If pattern only matches empty string (^, $, ^$), return empty string as last resort
     // Otherwise, pad to meet minLength
-    const result = generateFromRegex(schema.pattern, ctx.random);
+    const result = generateMatch(ctx.random);
     
     // Check if pattern can match non-empty strings
     const patternCanMatchNonEmpty = canPatternMatchNonEmpty(schema.pattern);
     
-    if (effectiveMinLength !== undefined && result.length < effectiveMinLength) {
+    if (effectiveMinLength !== undefined && stringLength(result) < effectiveMinLength) {
       // Only pad if pattern can match non-empty strings
       if (patternCanMatchNonEmpty) {
         return padString(result, effectiveMinLength, ctx);
       }
       // Pattern only matches empty string, return as-is (may violate minLength)
     }
-    if (effectiveMaxLength !== undefined && result.length > effectiveMaxLength) {
-      return result.slice(0, effectiveMaxLength);
+    if (effectiveMaxLength !== undefined && stringLength(result) > effectiveMaxLength) {
+      return [...result].slice(0, effectiveMaxLength).join("");
     }
     return result;
   }
@@ -110,7 +113,7 @@ export function generateString(
 function generateMatchingAll(sources: string[], ctx: GenerateContext, min: number, max: number): string {
   const patterns = sources.flatMap((source) => {
     try {
-      return [{ source, expression: compilePattern(source) }];
+      return [{ source, expression: compilePattern(source), generateMatch: createPatternGenerator(source) }];
     } catch (err) {
       // As in generateEnumConst, skip syntax from other regex dialects.
       if (!(err instanceof SyntaxError)) throw err;
@@ -160,7 +163,7 @@ function generateMatchingAll(sources: string[], ctx: GenerateContext, min: numbe
     let value = "";
     for (let offset = 0; offset < patterns.length; offset++) {
       const i = (start + attempt + offset) % patterns.length;
-      const part = generateFromRegex(patterns[i].source, ctx.random, { min: attempt % 2 ? min : 0, max });
+      const part = patterns[i].generateMatch(ctx.random, { min: attempt % 2 ? min : 0, max });
       if (matches(part)) return part;
       if (offset === 0) {
         value = part;
@@ -176,7 +179,7 @@ function generateMatchingAll(sources: string[], ctx: GenerateContext, min: numbe
 }
 
 function padString(str: string, targetLength: number, ctx: GenerateContext): string {
-  while (str.length < targetLength) {
+  for (let length = stringLength(str); length < targetLength; length++) {
     str += ctx.random.pick([...DEFAULT_CHARS]);
   }
   return str;

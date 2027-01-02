@@ -129,4 +129,20 @@ describe("string format generator", () => {
       expect(val).toMatch(rfc3339);
     }
   });
+
+  // Used for free text in AWS API schemas. The class holds over a million characters.
+  const ANY_TEXT = "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$";
+
+  test.each([
+    [ANY_TEXT, 20, 2048],
+    [ANY_TEXT, 20, 20],
+    [ANY_TEXT, 4, undefined],
+    ["^[a-zA-Z_\\u{10000}-\\u{EFFFF}]+$", 20, undefined],
+    ["^[\\u{1F600}-\\u{1F64F}]{3,8}$", 4, 6],
+  ])("generates %s with minLength %p and maxLength %p quickly", async (pattern, minLength, maxLength) => {
+    const start = performance.now();
+    await assertValidMultipleSeeds({ type: "string", pattern, minLength, maxLength }, 100, generate);
+    // Takes a few milliseconds, but minutes if the ranges are expanded
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
 });
