@@ -1,5 +1,22 @@
 import type { JsonSchema, JsonSchemaObject, NormalizedSchemaObject } from "./types.js";
 
+// Keep the component patterns separate: concatenating regex sources changes anchors and backreferences.
+const patterns = Symbol("patterns");
+type PatternSchema = JsonSchemaObject & { [patterns]?: string[] };
+
+export function patternsOf(schema: PatternSchema): string[] {
+  return schema[patterns] ?? (schema.pattern === undefined ? [] : [schema.pattern]);
+}
+
+function mergePatterns(target: PatternSchema, source: PatternSchema): void {
+  if (!source.pattern) return;
+  if (target.pattern || source[patterns]) {
+    const all = [...new Set([...patternsOf(target), ...patternsOf(source)])];
+    if (all.length > 1) target[patterns] = all;
+  }
+  target.pattern = source.pattern;
+}
+
 export function mergeSchemas(schemas: JsonSchema[]): JsonSchemaObject {
   const result: NormalizedSchemaObject = {};
 
@@ -111,10 +128,7 @@ function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject):
   if (source.maxLength !== undefined) {
     target.maxLength = target.maxLength !== undefined ? Math.min(target.maxLength, source.maxLength) : source.maxLength;
   }
-  if (source.pattern !== undefined) {
-    // Can't easily intersect patterns; use the latest one
-    target.pattern = source.pattern;
-  }
+  mergePatterns(target, source);
   if (source.format !== undefined) {
     target.format = source.format;
   }
@@ -134,7 +148,7 @@ function mergePairInto(target: NormalizedSchemaObject, input: JsonSchemaObject):
     if (length > 0) {
       const merged: JsonSchema[] = [];
       for (let i = 0; i < length; i++) {
-        // The prefix item goes last: of two pattern, format or multipleOf the last one is kept
+        // The prefix item goes last so it wins for format and multipleOf
         const [a, b] = i < (source.prefixItems?.length ?? 0) ? [target, source] : [source, target];
         merged.push(mergeItems(itemAt(a, i), itemAt(b, i)) ?? true);
       }
