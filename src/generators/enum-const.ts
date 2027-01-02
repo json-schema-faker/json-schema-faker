@@ -1,4 +1,5 @@
 import type { JsonSchemaObject, GenerateContext } from "../types.js";
+import { patternsOf } from "../merge.js";
 import { compilePattern } from "../pattern/regex-gen.js";
 
 export function generateEnumConst(
@@ -52,9 +53,9 @@ export function generateEnumConst(
       });
     }
 
-    if (schema.pattern !== undefined) {
+    for (const source of patternsOf(schema)) {
       try {
-        const pattern = compilePattern(schema.pattern);
+        const pattern = compilePattern(source);
         validValues = validValues.filter((v) => typeof v !== "string" || pattern.test(v));
       } catch (err) {
         // Keep the remaining candidates for patterns from other regex dialects.
@@ -87,7 +88,7 @@ export function generateEnumConst(
       const constraints: string[] = [];
       if (schema.minLength !== undefined) constraints.push(`minLength: ${schema.minLength}`);
       if (schema.maxLength !== undefined) constraints.push(`maxLength: ${schema.maxLength}`);
-      if (schema.pattern !== undefined) constraints.push(`pattern: ${schema.pattern}`);
+      for (const source of patternsOf(schema)) constraints.push(`pattern: ${source}`);
       if (schema.minItems !== undefined) constraints.push(`minItems: ${schema.minItems}`);
       if (schema.maxItems !== undefined) constraints.push(`maxItems: ${schema.maxItems}`);
       if (schema.minProperties !== undefined) constraints.push(`minProperties: ${schema.minProperties}`);
