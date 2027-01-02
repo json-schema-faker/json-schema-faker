@@ -49,10 +49,39 @@ describe("string pattern generator", () => {
   });
 
   test.each([
+    "^\\t\\n\\r\\f\\v$",
+    "^\\cA\\0$",
+    "^\\x41\\u0042$",
+    "^[\\x41-\\x43]$",
+    "^[\\u4e00-\\u9fa5]{2,4}$",
+    "^[^\\u0000-\\u0060]{5}$",
+    "^[!-\\/]{5}$",
+    "^[\\t\\b]+$",
+    "^\\u{1F600}{2}$",
+    "^[\\u{1F600}-\\u{1F610}]$",
+    "^[\\uD83D\\uDE00-\\uD83D\\uDE4F]$",
+    "^[😀-😎]{3}$",
+  ])("generates the characters that %s escapes", async (pattern) => {
+    await assertValidMultipleSeeds({ type: "string", pattern }, 50, generate);
+  });
+
+  test.each([
+    "^[\\D]{5}$",
+    "^[\\W]{5}$",
+    "^[\\S]{5}$",
+    "^[^\\D]{5}$",
+    "^[^\\W]{5}$",
+    "^[^\\S]{5}$",
+  ])("reads the negated class escape in %s", async (pattern) => {
+    await assertValidMultipleSeeds({ type: "string", pattern }, 50, generate);
+  });
+
+  test.each([
     ["\\.com$", 10],
     ["[0-9]$", 3],
     ["^[a-z]", 3],
     ["foo", 5],
+    ["😀$", 5],
   ])("keeps %s when padding to minLength %p", async (pattern, minLength) => {
     await assertValidMultipleSeeds({ type: "string", pattern, minLength }, 100, generate);
   });
@@ -125,5 +154,21 @@ describe("string format generator", () => {
       assertValid(schema, val);
       expect(val).toMatch(rfc3339);
     }
+  });
+
+  // Used for free text in AWS API schemas. The class holds over a million characters.
+  const ANY_TEXT = "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$";
+
+  test.each([
+    [ANY_TEXT, 20, 2048],
+    [ANY_TEXT, 20, 20],
+    [ANY_TEXT, 4, undefined],
+    ["^[a-zA-Z_\\u{10000}-\\u{EFFFF}]+$", 20, undefined],
+    ["^[\\u{1F600}-\\u{1F64F}]{3,8}$", 4, 6],
+  ])("generates %s with minLength %p and maxLength %p quickly", async (pattern, minLength, maxLength) => {
+    const start = performance.now();
+    await assertValidMultipleSeeds({ type: "string", pattern, minLength, maxLength }, 100, generate);
+    // Takes a few milliseconds, but minutes if the ranges are expanded
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 });
