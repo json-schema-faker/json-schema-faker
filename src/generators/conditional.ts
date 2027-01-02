@@ -76,7 +76,7 @@ function thenBranch(schema: JsonSchemaObject, cond: Conditional): JsonSchemaObje
  * Negations that `else` would undo are discarded. Returns undefined when no
  * conjunct can be falsified.
  */
-function elseBranch(schema: JsonSchemaObject, cond: Conditional, random: Random): JsonSchemaObject | undefined {
+export function elseBranch(schema: JsonSchemaObject, cond: Conditional, random: Random): JsonSchemaObject | undefined {
   if (cond.if === true || cond.else === false) return undefined;
 
   const ifObj = asObject(cond.if);
@@ -89,6 +89,8 @@ function elseBranch(schema: JsonSchemaObject, cond: Conditional, random: Random)
     const excluded = listedValues(ifProp);
     const current = schema.properties?.[key];
     if (!excluded || current === false) continue;
+    // A closed object cannot have the property
+    if (current === undefined && schema.additionalProperties === false && !schema.patternProperties) continue;
 
     const allowed = listedValues(current);
     const excludes = (merged: JsonSchemaObject) => {
